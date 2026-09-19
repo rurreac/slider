@@ -13,7 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Methods specific to OperatorRole, GatewayRole, and AgentRole (when acting as target)
+// Methods specific to OperatorRole and AgentRole (when acting as target)
 
 // EnableSocks starts the SOCKS endpoint instance
 func (s *BidirectionalSession) EnableSocks(port int, expose bool, notifier chan error) error {
@@ -123,7 +123,7 @@ func (s *BidirectionalSession) EnableShell(port int, expose bool, tlsOn bool, in
 	return nil
 }
 
-// GetSSHServerConn returns the SSH server connection (Operator/Gateway/Agent as listener)
+// GetSSHServerConn returns the SSH server connection (Operator/Agent as listener)
 func (s *BidirectionalSession) GetSSHServerConn() *ssh.ServerConn {
 	return s.sshServerConn
 }
@@ -309,7 +309,7 @@ func (s *BidirectionalSession) NewSftpClient() (*sftp.Client, error) {
 	return client, nil
 }
 
-// SFTP State Management (OperatorRole, GatewayRole)
+// SFTP State Management (OperatorRole)
 
 // SetSftpHistory sets the SFTP history
 func (s *BidirectionalSession) SetSftpHistory(history *CustomHistory) {
@@ -331,7 +331,7 @@ func (s *BidirectionalSession) GetSftpWorkingDir() string {
 	return s.sftpWorkingDir
 }
 
-// Endpoint Instance Access (OperatorRole, GatewayRole, AgentRole)
+// Endpoint Instance Access (OperatorRole, AgentRole)
 
 // GetSocksInstance returns the SOCKS endpoint instance
 func (s *BidirectionalSession) GetSocksInstance() *instance.Config {

@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"slider/pkg/instance"
 	"slider/pkg/instance/socks"
 	"slider/pkg/interpreter"
 	"slider/pkg/remote"
@@ -58,12 +57,9 @@ type server struct {
 	httpVersion          bool
 	httpHealth           bool
 	httpConsoleOn        bool
-	gateway              bool
 	CertificateAuthority *scrypt.CertificateAuthority
 	customProto          string
 	commandRegistry      *CommandRegistry
-	remoteSessions       map[string]*RemoteSessionState
-	remoteSessionsMutex  sync.Mutex
 	localSocks           LocalSocksServer // Local SOCKS server state
 }
 
@@ -72,12 +68,6 @@ type LocalSocksServer struct {
 	mu     sync.Mutex
 	server *socks.LocalServer
 	port   int
-}
-
-type RemoteSessionState struct {
-	SocksInstance *instance.Config
-	SSHInstance   *instance.Config
-	ShellInstance *instance.Config
 }
 
 func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
@@ -170,11 +160,6 @@ func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
 	appRouter := remote.NewRouter(s.Logger)
 	// Register handlers available to ALL sessions
 	appRouter.RegisterHandler("slider-beacon", s.BeaconChannelHandler)
-
-	if s.gateway {
-		// Register handlers available only to Gateway sessions
-		appRouter.RegisterHandler("slider-connect", remote.HandleSliderConnect)
-	}
 	biSession.SetRouter(appRouter)
 
 	// Use centralized channel routing
@@ -258,12 +243,6 @@ func (s *server) GetServerInterpreter() *interpreter.Interpreter {
 	return s.serverInterpreter
 }
 
-// IsGateway returns whether the server is in gateway mode
-// Implements session.ServerInfo interface
-func (s *server) IsGateway() bool {
-	return s.gateway
-}
-
 // GetServerIdentity returns a unique identifier for loop detection (fingerprint:port)
 // Implements session.ServerInfo interface
 func (s *server) GetServerIdentity() string {
@@ -300,7 +279,7 @@ func (s *server) GetKeepalive() int {
 }
 
 // isSelfConnection checks if the target host:port matches this server's listen address
-// This is used to prevent a gateway server from connecting to itself
+// This is used to prevent a server from connecting to itself
 func (s *server) isSelfConnection(targetHost, targetPort string) bool {
 	// Parse target port
 	targetPortInt := 0

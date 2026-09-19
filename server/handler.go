@@ -68,11 +68,7 @@ func (s *server) buildRouter() http.Handler {
 	}
 
 	// Set accepted operations
-	acceptedOps := []string{conf.OperationAgent, conf.OperationCallback}
-	if s.gateway {
-		// Gateway servers can be controlled via OperationOperator
-		acceptedOps = append(acceptedOps, conf.OperationOperator)
-	}
+	acceptedOps := []string{conf.OperationAgent}
 
 	// Wrap with WebSocket upgrade check for client connections
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,39 +113,9 @@ func (s *server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		opts,
 	)
 
-	// Determine role based on operation
-	switch operationType := r.Header.Get("Sec-WebSocket-Operation"); operationType {
-
-	// Callback agent connecting to us
-	case conf.OperationAgent:
-		if s.gateway {
-			biSession.SetRole(session.GatewayListener)
-		} else {
-			biSession.SetRole(session.OperatorListener)
-		}
-		biSession.SetPeerRole(session.AgentConnector)
-		// Regular agents are not gateways
-		biSession.SetIsGateway(false)
-
-	// Gateway server connecting to us wanting us to control it
-	case conf.OperationCallback:
-		biSession.SetRole(session.OperatorListener)
-		biSession.SetPeerRole(session.AgentConnector)
-		// Callback sources are gateways with potential children
-		biSession.SetIsGateway(true)
-
-	// OperationGateway: Server connecting to listening client
-	// OperationOperator: Incoming management request (Someone wants to control US)
-	case conf.OperationGateway, conf.OperationOperator:
-		biSession.SetRole(session.AgentListener)
-		biSession.SetPeerRole(session.OperatorConnector)
-
-	// Default fallback
-	default:
-		biSession.SetRole(session.OperatorListener)
-		biSession.SetPeerRole(session.AgentConnector)
-		biSession.SetIsGateway(false)
-	}
+	// Agent connecting to us: we control it
+	biSession.SetRole(session.OperatorListener)
+	biSession.SetPeerRole(session.AgentConnector)
 
 	// Add to server's session track
 	s.sessionTrackMutex.Lock()
@@ -158,24 +124,14 @@ func (s *server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.sessionTrack.SessionActive++
 	s.sessionTrackMutex.Unlock()
 
-	defer func() {
-		s.dropWebSocketSession(biSession)
-		s.NotifyUpstreamDisconnect(biSession.GetID())
-	}()
+	defer s.dropWebSocketSession(biSession)
 
-	if r.Header.Get("Sec-WebSocket-Operation") == conf.OperationCallback {
-		// For callback connections, we (the receiver) act as the SSH Client (Controller)
-		// while the gateway (initiator) acts as the SSH Server (Controlled)
-		s.NewSSHClient(biSession)
-	} else {
-		// Standard behavior: we act as the SSH Server for agents/clients
-		s.NewSSHServer(biSession)
-	}
+	// We act as the SSH Server for agents/clients
+	s.NewSSHServer(biSession)
 }
 
 func (s *server) newConnector(targetUrl *url.URL, notifier chan error, certID int64, customDNS string, customProto string, tlsCertPath string, tlsKeyPath string, operation string) {
-	// Check for self-connection attempts (any server type)
-	// This applies to any connection mode, but particularly important for gateway connections
+	// Check for self-connection attempts
 	targetHost := targetUrl.Hostname()
 	targetPort := targetUrl.Port()
 
@@ -274,53 +230,18 @@ func (s *server) newConnector(targetUrl *url.URL, notifier chan error, certID in
 		AuthOn:               s.authOn,
 	}
 
-	var biSession *session.BidirectionalSession
-
-	switch operation {
-	case conf.OperationOperator:
-		// Gateway mode: we're a server connecting TO another server as a client (we control them)
-		biSession = session.NewServerToServerSession(
-			s.Logger,
-			wsConn,
-			nil,                 // sshClient will be set by NewSSHClient
-			s.serverInterpreter, // Use server's local interpreter
-			remoteAddr,
-			opts,
-		)
-		biSession.SetRole(session.OperatorConnector)
-		biSession.SetPeerRole(session.GatewayListener)
-		biSession.SetIsGateway(true)
-
-	case conf.OperationCallback:
-		// Callback mode: we connect but THEY control US (expose our shell)
-		biSession = session.NewServerToListenerSession(
-			s.Logger,
-			wsConn,
-			nil,                 // sshServerConn will be set by NewSSHServer
-			&sshConf,            // SSH server config
-			s.serverInterpreter, // Use server's local interpreter
-			remoteAddr,
-			opts,
-		)
-		biSession.SetRole(session.AgentConnector)
-		biSession.SetPeerRole(session.OperatorListener)
-		biSession.SetIsGateway(false)
-
-	default: // conf.OperationGateway
-		// Listener mode: we're a server connecting TO a client acting as a server (we control them)
-		biSession = session.NewServerToListenerSession(
-			s.Logger,
-			wsConn,
-			nil,                 // sshServerConn will be set by NewSSHServer
-			&sshConf,            // SSH server config
-			s.serverInterpreter, // Use server's local interpreter
-			remoteAddr,
-			opts,
-		)
-		biSession.SetRole(session.OperatorConnector)
-		biSession.SetPeerRole(session.AgentListener)
-		biSession.SetIsGateway(false)
-	}
+	// Listener mode: we're a server connecting TO a client acting as a server (we control them)
+	biSession := session.NewServerToListenerSession(
+		s.Logger,
+		wsConn,
+		nil,                 // sshServerConn will be set by NewSSHServer
+		&sshConf,            // SSH server config
+		s.serverInterpreter, // Use server's local interpreter
+		remoteAddr,
+		opts,
+	)
+	biSession.SetRole(session.OperatorConnector)
+	biSession.SetPeerRole(session.AgentListener)
 
 	// Set certificate info if we have one
 	if certID != 0 {
@@ -340,18 +261,8 @@ func (s *server) newConnector(targetUrl *url.URL, notifier chan error, certID in
 	biSession.AddNotifier(notifier)
 	biSession.SetSSHConfig(&sshConf)
 
-	switch operation {
-	case conf.OperationOperator:
-		// Gateway mode: we act as SSH client (control the remote server)
-		s.NewSSHClient(biSession)
-	case conf.OperationCallback:
-		// Callback mode: we act as SSH server (expose our shell to be controlled)
-		s.NewSSHServer(biSession)
-	default:
-		// Standard listener connection: we act as SSH server
-		s.NewSSHServer(biSession)
-	}
-
+	// Standard listener connection: we act as SSH server
+	s.NewSSHServer(biSession)
 }
 
 // handleWebSocketConsole upgrades HTTP to WebSocket and bridges to a PTY console

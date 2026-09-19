@@ -208,51 +208,6 @@ The flags `--listener-cert` and `--listener-key` allow us to provide your own ce
 
 If the flag `--listener-ca` is provided, the listener will also verify the client certificate against this CA certificate.
 
-##### `--gateway`:
-Enables the Gateway mode, which allows the server to act as server, client and relay, creating multi-hop routing capabilities.
-
-A server started with `--gateway` can:
-* Accept connections from regular clients.
-* Connect to other gateway servers or listener clients
-* Route commands and sessions through the mesh to reach remote systems
-
-A Server of any kind connecting to a Gateway Server will be operator of the target and its sessions, able to manage any other host down the mesh,
-never the other way around.
-
-```mermaid
-graph TD
-    Console[Server Console]
-    GW1[Gateway Server A<br/>--gateway]
-    GW2[Gateway Server B<br/>--gateway]
-    Client1[Regular Client]
-    Client2[Listener Client]
-    
-    Console -->|connect --gateway| GW1
-    GW1 -->|connect --gateway| GW2
-    Client1 -.-> GW1
-    GW2 -->|connect| Client2
-    
-    style Console fill:#e1f5ff
-    style GW1 fill:#fff4e6
-    style GW2 fill:#fff4e6
-    style Client1 fill:#f0f0f0
-    style Client2 fill:#f0f0f0
-```
-
-##### `--callback`:
-Callback receives a server address as argument and attempts to connect to it, allowing a gateway server to initiate a connection to another server while giving the other server control. This might be useful when the gateway is behind a firewall or NAT and cannot be reached directly.
-
-If the callback connection is unsuccessful, the gateway will proceed to its normal operation. 
-It is possible to attempt the connection again by using the `connect --callback` command from the console.
-
-To start a gateway server that automatically connects back to another server on launch run:
-```bash
-./slider server --gateway --callback server.example.com:8080
-```
-
-##### `--callback-retry`:
-When combined with `--callback`, enables automatic retry of the callback connection if it fails or disconnects. The gateway will retry connecting according to the `--keepalive` interval (default: 60s).
-
 ### Console
 
 ```
@@ -350,12 +305,11 @@ Usage: Usage: connect [flags] <host_address:port>
 
   -i, --cert-id int       Specify certID for SSH key authentication
   -d, --dns string        Use custom DNS resolver
-  -g, --gateway           Connect to another server in gateway mode
   -p, --proto string      Use custom proto (default "slider-v1")
   -t, --tls-cert string   Use custom client TLS certificate
   -k, --tls-key string    Use custom client TLS key
 ```
-Regular Clients automatically connect back to the Server, but if we want to open a Session to a Client working as Listener or a Server in Gateway mode
+Regular Clients automatically connect back to the Server, but if we want to open a Session to a Client working as Listener
 then we'll need to use the `connect` command.
 
 This command will try to open a Session in the background, and you will be notified whether the connection was
@@ -372,18 +326,6 @@ the `-i` flag to specify the certificate ID that corresponds to the fingerprint 
 
 Depending on configuration, a TLS Listener may require you to provide a valid certificate for client authentication. 
 In this case, you can provide a certificate and key (flags `-c`, `-k`) signed with the same CA.
-
-When connecting to another gateway server (for multi-hop routing), use the `--gateway` flag:
-
-```
-Slider# connect --gateway gateway-server.example.com:8080
-```
-
-When connecting as a callback (gateway server wanting to be controlled by another server), use the `--callback` flag:
-
-```
-Slider# connect --callback regular-server.example.com:8080
-```
 
 ##### SOCKS
 ```
@@ -662,7 +604,7 @@ One or several Servers will be able to open N number of sessions to a Client wor
 
 The main two reasons for using a Slider Client on Listener mode are:
 * The Server is located on a private network and a regular Client would not be able to reach it.
-* Several Servers may want to collaborate on the same Client or use a particular Client as a gateway.
+* Several Servers may want to collaborate on the same Client.
 
 ##### `--fingerprint`:
 A Slider fingerprint represents a sha256sum string of a base64 encoded public key.

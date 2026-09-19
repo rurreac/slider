@@ -15,7 +15,6 @@ type MockApplicationServer struct {
 	sessions    []*BidirectionalSession
 	fingerprint string
 	identity    string
-	gateway     bool
 	interpreter *interpreter.Interpreter
 
 	// Track method calls for assertions
@@ -29,7 +28,6 @@ func NewMockApplicationServer() *MockApplicationServer {
 		sessions:    make([]*BidirectionalSession, 0),
 		fingerprint: "test-fingerprint",
 		identity:    "test-fingerprint:8080",
-		gateway:     true,
 	}
 }
 
@@ -53,11 +51,6 @@ func (m *MockApplicationServer) GetAllSessions() []*BidirectionalSession {
 // GetServerInterpreter implements ServerInfo
 func (m *MockApplicationServer) GetServerInterpreter() *interpreter.Interpreter {
 	return m.interpreter
-}
-
-// IsGateway implements ServerInfo
-func (m *MockApplicationServer) IsGateway() bool {
-	return m.gateway
 }
 
 // GetServerIdentity implements ServerInfo
@@ -88,7 +81,7 @@ func NewTestSession(id int64) *SessionBuilder {
 	return &SessionBuilder{
 		session: &BidirectionalSession{
 			sessionID:     id,
-			role:          GatewayListener,
+			role:          OperatorListener,
 			peerRole:      OperatorConnector,
 			logger:        logger,
 			revPortFwdMap: make(map[uint32]*RevPortControl),
@@ -118,12 +111,6 @@ func (b *SessionBuilder) WithApplicationServer(srv ApplicationServer) *SessionBu
 // WithInterpreter sets the peer interpreter
 func (b *SessionBuilder) WithInterpreter(interp *interpreter.Interpreter) *SessionBuilder {
 	b.session.peerBaseInfo = interp.BaseInfo
-	return b
-}
-
-// WithGateway sets the gateway flag
-func (b *SessionBuilder) WithGateway(gateway bool) *SessionBuilder {
-	b.session.isGateway = gateway
 	return b
 }
 
@@ -187,16 +174,12 @@ func TestMockApplicationServer_ServerInfo(t *testing.T) {
 	mock := NewMockApplicationServer()
 	mock.fingerprint = "abc123"
 	mock.identity = "abc123:9000"
-	mock.gateway = true
 
 	if mock.GetFingerprint() != "abc123" {
 		t.Errorf("Expected fingerprint 'abc123', got '%s'", mock.GetFingerprint())
 	}
 	if mock.GetServerIdentity() != "abc123:9000" {
 		t.Errorf("Expected identity 'abc123:9000', got '%s'", mock.GetServerIdentity())
-	}
-	if !mock.IsGateway() {
-		t.Error("Expected gateway to be true")
 	}
 }
 
@@ -207,7 +190,6 @@ func TestSessionBuilder(t *testing.T) {
 		WithRole(AgentListener).
 		WithPeerRole(OperatorConnector).
 		WithApplicationServer(mock).
-		WithGateway(true).
 		Build()
 
 	if session.GetID() != 100 {
@@ -218,9 +200,6 @@ func TestSessionBuilder(t *testing.T) {
 	}
 	if session.GetPeerRole() != OperatorConnector {
 		t.Errorf("Expected peer role OperatorConnector, got %s", session.GetPeerRole())
-	}
-	if !session.GetIsGateway() {
-		t.Error("Expected gateway to be true")
 	}
 }
 
@@ -233,7 +212,7 @@ func TestHandleSliderSessions_LoopDetectionLogic(t *testing.T) {
 
 	// Create session with mock server
 	session := NewTestSession(1).
-		WithRole(GatewayListener).
+		WithRole(OperatorListener).
 		WithApplicationServer(mock).
 		Build()
 
@@ -281,7 +260,7 @@ func TestSessionGathering_DataProviderPattern(t *testing.T) {
 
 	// Create a session that would call GetAllSessions
 	requestingSession := NewTestSession(100).
-		WithRole(GatewayListener).
+		WithRole(OperatorListener).
 		WithApplicationServer(mock).
 		Build()
 
@@ -339,58 +318,5 @@ func TestSessionLookup(t *testing.T) {
 	_, err = requestingSession.applicationServer.GetSession(999)
 	if err == nil {
 		t.Error("Expected error for non-existent session")
-	}
-}
-
-// TestRemoteSessionBuilding tests building RemoteSession structs
-func TestRemoteSessionBuilding(t *testing.T) {
-	// This simulates what handleSliderSessions does when building responses
-	mock := NewMockApplicationServer()
-	mock.fingerprint = "server-fp"
-
-	session := NewTestSession(1).
-		WithInterpreter(&interpreter.Interpreter{
-			BaseInfo: interpreter.BaseInfo{
-				User:      "testuser",
-				Hostname:  "testhost",
-				System:    "linux",
-				Arch:      "amd64",
-				HomeDir:   "/home/test",
-				SliderDir: "/opt/slider",
-				LaunchDir: "/tmp",
-			},
-		}).
-		Build()
-
-	mock.AddSession(session)
-
-	// Build RemoteSession (simulating handler logic)
-	sessions := mock.GetAllSessions()
-	var remoteSessions []RemoteSession
-	for _, sess := range sessions {
-		interp := sess.GetPeerInfo()
-		remoteSessions = append(remoteSessions, RemoteSession{
-			ID:                sess.GetID(),
-			ServerFingerprint: mock.GetFingerprint(),
-			BaseInfo:          interp,
-		})
-	}
-
-	if len(remoteSessions) != 1 {
-		t.Fatalf("Expected 1 remote session, got %d", len(remoteSessions))
-	}
-
-	rs := remoteSessions[0]
-	if rs.ID != 1 {
-		t.Errorf("Expected ID 1, got %d", rs.ID)
-	}
-	if rs.ServerFingerprint != "server-fp" {
-		t.Errorf("Expected fingerprint 'server-fp', got '%s'", rs.ServerFingerprint)
-	}
-	if rs.User != "testuser" {
-		t.Errorf("Expected user 'testuser', got '%s'", rs.User)
-	}
-	if rs.System != "linux" {
-		t.Errorf("Expected system 'linux', got '%s'", rs.System)
 	}
 }

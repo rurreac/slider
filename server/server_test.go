@@ -103,7 +103,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 		name        string
 		role        session.Role
 		isOperator  bool
-		isGateway   bool
 		isAgent     bool
 		isConnector bool
 	}{
@@ -111,7 +110,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 			name:        "OperatorConnector",
 			role:        session.OperatorConnector,
 			isOperator:  true,
-			isGateway:   false,
 			isAgent:     false,
 			isConnector: true,
 		},
@@ -119,23 +117,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 			name:        "OperatorListener",
 			role:        session.OperatorListener,
 			isOperator:  true,
-			isGateway:   false,
-			isAgent:     false,
-			isConnector: false,
-		},
-		{
-			name:        "GatewayConnector",
-			role:        session.GatewayConnector,
-			isOperator:  false,
-			isGateway:   true,
-			isAgent:     false,
-			isConnector: true,
-		},
-		{
-			name:        "GatewayListener",
-			role:        session.GatewayListener,
-			isOperator:  false,
-			isGateway:   true,
 			isAgent:     false,
 			isConnector: false,
 		},
@@ -143,7 +124,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 			name:        "AgentConnector",
 			role:        session.AgentConnector,
 			isOperator:  false,
-			isGateway:   false,
 			isAgent:     true,
 			isConnector: true,
 		},
@@ -151,7 +131,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 			name:        "AgentListener",
 			role:        session.AgentListener,
 			isOperator:  false,
-			isGateway:   false,
 			isAgent:     true,
 			isConnector: false,
 		},
@@ -161,9 +140,6 @@ func TestInt_RoleBasedAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.role.IsOperator() != tc.isOperator {
 				t.Errorf("IsOperator: expected %v, got %v", tc.isOperator, tc.role.IsOperator())
-			}
-			if tc.role.IsGateway() != tc.isGateway {
-				t.Errorf("IsGateway: expected %v, got %v", tc.isGateway, tc.role.IsGateway())
 			}
 			if tc.role.IsAgent() != tc.isAgent {
 				t.Errorf("IsAgent: expected %v, got %v", tc.isAgent, tc.role.IsAgent())

@@ -20,10 +20,6 @@ const (
 	OperatorConnector
 	// OperatorListener - Controller (uses shell) that accepted the connection
 	OperatorListener
-	// GatewayConnector - Relay (routes traffic) that initiated the connection
-	GatewayConnector
-	// GatewayListener - Relay (routes traffic) that accepted the connection
-	GatewayListener
 )
 
 // String provides human-readable role names
@@ -37,10 +33,6 @@ func (r Role) String() string {
 		return "operator/c"
 	case OperatorListener:
 		return "operator/l"
-	case GatewayConnector:
-		return "gateway/c"
-	case GatewayListener:
-		return "gateway/l"
 	default:
 		return "unknown"
 	}
@@ -56,12 +48,8 @@ func (r Role) IsOperator() bool {
 	return r == OperatorConnector || r == OperatorListener
 }
 
-func (r Role) IsGateway() bool {
-	return r == GatewayConnector || r == GatewayListener
-}
-
 func (r Role) IsConnector() bool {
-	return r == AgentConnector || r == OperatorConnector || r == GatewayConnector
+	return r == AgentConnector || r == OperatorConnector
 }
 
 // RevPortControl tracks a reverse port forward
@@ -69,20 +57,6 @@ type RevPortControl struct {
 	Port        uint32
 	BindAddress string
 	StopChan    chan bool
-}
-
-// RemoteSession represents a session on a connected server
-type RemoteSession struct {
-	ID                int64
-	ParentSessionID   int64 // Parent session ID (0 for direct connections to the reporting server)
-	ServerFingerprint string
-	interpreter.BaseInfo
-	Role           string
-	WorkingDir     string // Current SFTP working directory (if active)
-	IsConnector    bool
-	IsGateway      bool
-	ConnectionAddr string
-	Path           []int64
 }
 
 // certInfo stores certificate authentication information
@@ -105,8 +79,6 @@ type Registry interface {
 type ServerInfo interface {
 	// GetServerInterpreter returns the server's interpreter information
 	GetServerInterpreter() *interpreter.Interpreter
-	// IsGateway returns whether the local server is in gateway mode
-	IsGateway() bool
 	// GetServerIdentity returns a unique identifier for loop detection (fingerprint:port)
 	GetServerIdentity() string
 	// GetFingerprint returns the server's fingerprint for session stamping

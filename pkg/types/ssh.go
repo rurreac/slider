@@ -47,13 +47,6 @@ type CustomTcpIpChannelMsg struct {
 	Channel ssh.Channel
 }
 
-// ForwardRequestPayload defines the payload for slider-forward-request
-type ForwardRequestPayload struct {
-	Target  []int64
-	ReqType string
-	Payload []byte
-}
-
 type CustomTcpIpFwdRequest struct {
 	Protocol  string
 	IsSshConn bool

@@ -66,7 +66,7 @@ type ServerSessionOptions struct {
 	AuthOn               bool
 }
 
-// NewServerFromClientSession creates a new session for a server accepting a connection from a client (OperatorRole/GatewayRole)
+// NewServerFromClientSession creates a new session for a server accepting a connection from a client (OperatorRole)
 func NewServerFromClientSession(
 	logger *slog.Logger,
 	wsConn *websocket.Conn,
@@ -136,76 +136,6 @@ func NewServerFromClientSession(
 			sess.shellInstance.SetSSHConn(sshServerConn)
 			sess.sshInstance.SetSSHConn(sshServerConn)
 		}
-	}
-
-	return sess
-}
-
-// NewServerToServerSession creates a new session for a server connecting to another server (OperatorRole)
-func NewServerToServerSession(
-	logger *slog.Logger,
-	wsConn *websocket.Conn,
-	sshClient *ssh.Client,
-	localInterp *interpreter.Interpreter,
-	hostIP string,
-	opts *ServerSessionOptions,
-) *BidirectionalSession {
-	id := atomic.AddInt64(&sessionCounter, 1)
-	atomic.AddInt64(&activeCount, 1)
-
-	logger.InfoWith("Creating server-to-server session",
-		slog.F("session_id", id),
-		slog.F("role", "GATEWAY"),
-		slog.F("host_ip", hostIP))
-
-	sess := &BidirectionalSession{
-		logger:           logger,
-		sessionID:        id,
-		role:             OperatorConnector,
-		wsConn:           wsConn,
-		sshClient:        sshClient,
-		localInterpreter: localInterp,
-		peerBaseInfo:     interpreter.BaseInfo{}, // Initialized empty, populated via handshake
-		hostIP:           hostIP,
-
-		KeepAliveChan: make(chan bool, 1),
-		Disconnect:    make(chan bool, 1),
-		active:        true,
-	}
-
-	// Initialize endpoint instances
-	if opts != nil {
-		sess.socksInstance = instance.New(
-			&instance.Config{
-				Logger:       logger,
-				SessionID:    id,
-				EndpointType: instance.SocksEndpoint,
-			},
-		)
-
-		sess.sshInstance = instance.New(
-			&instance.Config{
-				Logger:       logger,
-				SessionID:    id,
-				EndpointType: instance.SshEndpoint,
-				ServerKey:    opts.ServerKey,
-				AuthOn:       opts.AuthOn,
-			},
-		)
-
-		sess.shellInstance = instance.New(
-			&instance.Config{
-				Logger:               logger,
-				SessionID:            id,
-				EndpointType:         instance.ShellEndpoint,
-				CertificateAuthority: opts.CertificateAuthority,
-			},
-		)
-
-		// Set SSH client connection on instances
-		sess.socksInstance.SetSSHConn(sshClient)
-		sess.shellInstance.SetSSHConn(sshClient)
-		sess.sshInstance.SetSSHConn(sshClient)
 	}
 
 	return sess
@@ -332,8 +262,8 @@ func (s *BidirectionalSession) Close() error {
 		_ = s.wsConn.Close()
 	}
 
-	// Stop endpoint instances (if server/gateway/listener)
-	if s.role.IsOperator() || s.role.IsGateway() || s.role.IsAgent() {
+	// Stop endpoint instances (if operator/listener/agent)
+	if s.role.IsOperator() || s.role.IsAgent() {
 		if s.socksInstance != nil && s.socksInstance.IsEnabled() {
 			_ = s.socksInstance.Stop()
 		}

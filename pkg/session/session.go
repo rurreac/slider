@@ -27,7 +27,7 @@ type BidirectionalSession struct {
 
 	// SSH Connections - exactly one will be set based on role:
 	// - AgentRole/OperatorRole (Initiator): sshClient is set
-	// - OperatorRole/GatewayRole/AgentRole (Acceptor): sshServerConn is set
+	// - OperatorRole/AgentRole (Acceptor): sshServerConn is set
 	sshClient     *ssh.Client       // When acting as SSH client
 	sshServerConn *ssh.ServerConn   // When acting as SSH server
 	sshConfig     *ssh.ServerConfig // Server configuration (Acceptor roles only)
@@ -38,7 +38,6 @@ type BidirectionalSession struct {
 	peerIdentity     string                   // Peer server identity (fingerprint:port) for loop detection
 	initTermSize     types.TermDimensions
 	isListener       bool  // Whether this session is to/from a listener client
-	isGateway        bool  // Whether the peer node is in gateway mode
 	useAltShell      bool  // Whether to use the alternate shell for execution
 	parentSessionID  int64 // Session ID of the beacon that tunneled this connection (0 if direct)
 
@@ -59,19 +58,18 @@ type BidirectionalSession struct {
 	revPortFwdMap map[uint32]*RevPortControl
 	fwdMutex      sync.RWMutex
 
-	// Endpoint Instances (OperatorRole, GatewayRole, AgentRole)
+	// Endpoint Instances (OperatorRole, AgentRole)
 	socksInstance *instance.Config
 	sshInstance   *instance.Config
 	shellInstance *instance.Config
 
-	// Application Extensions (OperatorRole, GatewayRole)
-	// Router handles application-specific channels (e.g., slider-connect)
+	// Application Extensions
+	// Router handles application-specific channels (e.g., slider-beacon)
 	router ApplicationRouter
 	// ApplicationServer provides access to server-level operations
-	// Only injected for gateway servers - presence enables multi-hop features
 	applicationServer ApplicationServer
 
-	// SFTP State (OperatorRole, GatewayRole)
+	// SFTP State
 	sftpHistory    *CustomHistory // Save history within the session
 	sftpWorkingDir string         // Save Working dir for the next run
 
@@ -80,10 +78,6 @@ type BidirectionalSession struct {
 	certInfo   certInfo
 	notifier   chan error
 	serverAddr string // For client role
-
-	// Remote Session Tracking (GatewayRole/AgentRole if gateway)
-	remoteSessions      map[string]RemoteSession
-	remoteSessionsMutex sync.RWMutex
 }
 
 // GetID returns the session ID
@@ -138,14 +132,30 @@ func (s *BidirectionalSession) SetIsListener(isListener bool) {
 	s.isListener = isListener
 }
 
-// GetIsGateway returns whether the peer is in gateway mode
-func (s *BidirectionalSession) GetIsGateway() bool {
-	return s.isGateway
+// SetRouter sets the channel router for application-specific channels
+func (s *BidirectionalSession) SetRouter(router ApplicationRouter) {
+	s.sessionMutex.Lock()
+	s.router = router
+	s.sessionMutex.Unlock()
 }
 
-// SetIsGateway sets whether the peer is in gateway mode
-func (s *BidirectionalSession) SetIsGateway(isGateway bool) {
-	s.isGateway = isGateway
+// GetRouter returns the channel router
+func (s *BidirectionalSession) GetRouter() ApplicationRouter {
+	return s.router
+}
+
+// SetApplicationServer sets the application server for channel/request delegation
+func (s *BidirectionalSession) SetApplicationServer(server ApplicationServer) {
+	s.sessionMutex.Lock()
+	s.applicationServer = server
+	s.sessionMutex.Unlock()
+}
+
+// GetApplicationServer returns the application server
+func (s *BidirectionalSession) GetApplicationServer() ApplicationServer {
+	s.sessionMutex.Lock()
+	defer s.sessionMutex.Unlock()
+	return s.applicationServer
 }
 
 // GetSSHConn returns the SSH connection (abstracted)

@@ -23,32 +23,29 @@ import (
 
 // Config holds all configuration for a server instance
 type Config struct {
-	Verbose       string
-	Address       string
-	Port          int
-	Keepalive     time.Duration
-	Colorless     bool
-	Auth          bool
-	CertJarFile   string
-	CaStore       bool
-	CaStorePath   string
-	TemplatePath  string
-	ServerHeader  string
-	HttpRedirect  string
-	StatusCode    int
-	HttpVersion   bool
-	HttpHealth    bool
-	CustomProto   string
-	ListenerCert  string
-	ListenerKey   string
-	ListenerCA    string
-	JsonLog       bool
-	CallerLog     bool
-	Headless      bool
-	HttpConsole   bool
-	Gateway       bool
-	CallbackURL   string
-	CallbackRetry bool
+	Verbose      string
+	Address      string
+	Port         int
+	Keepalive    time.Duration
+	Colorless    bool
+	Auth         bool
+	CertJarFile  string
+	CaStore      bool
+	CaStorePath  string
+	TemplatePath string
+	ServerHeader string
+	HttpRedirect string
+	StatusCode   int
+	HttpVersion  bool
+	HttpHealth   bool
+	CustomProto  string
+	ListenerCert string
+	ListenerKey  string
+	ListenerCA   string
+	JsonLog      bool
+	CallerLog    bool
+	Headless     bool
+	HttpConsole  bool
 }
 
 // RunServer starts a server with the given configuration
@@ -88,8 +85,7 @@ func RunServer(cfg *Config) {
 		sessionTrack: &sessionTrack{
 			Sessions: make(map[int64]*session.BidirectionalSession),
 		},
-		remoteSessions: make(map[string]*RemoteSessionState),
-		sshConf:        sshConf,
+		sshConf: sshConf,
 		console: Console{
 			FirstRun: true,
 			History:  session.DefaultHistory,
@@ -108,7 +104,6 @@ func RunServer(cfg *Config) {
 		httpHealth:        cfg.HttpHealth,
 		httpConsoleOn:     cfg.HttpConsole,
 		customProto:       cfg.CustomProto,
-		gateway:           cfg.Gateway,
 		serverInterpreter: i,
 	}
 
@@ -270,53 +265,6 @@ func RunServer(cfg *Config) {
 		}
 
 	}()
-
-	// Handle startup callback if configured
-	if cfg.CallbackURL != "" {
-		if !cfg.Gateway {
-			s.Fatalf("--callback requires --gateway mode")
-		}
-		go func() {
-			// Small delay to ensure server is ready
-			time.Sleep(100 * time.Millisecond)
-
-			cu, err := listener.ResolveURL(cfg.CallbackURL)
-			if err != nil {
-				s.ErrorWith("Failed to resolve callback URL",
-					slog.F("url", cfg.CallbackURL),
-					slog.F("err", err))
-				return
-			}
-
-			// Retry loop for callback connection
-			for {
-				s.InfoWith("Initiating callback connection", slog.F("target", cu.String()))
-				notifier := make(chan error, 1)
-
-				// Start connection (blocks until disconnection or failure)
-				s.newConnector(cu, notifier, 0, "", s.customProto, "", "", conf.OperationCallback)
-
-				// Connection attempt finished (either failed immediately or disconnected)
-				cErr := <-notifier
-				if cErr != nil {
-					s.ErrorWith("Callback connection failed",
-						slog.F("target", cu.String()),
-						slog.F("err", cErr))
-				} else {
-					s.InfoWith("Callback connection disconnected", slog.F("target", cu.String()))
-				}
-
-				// Exit if retry not enabled
-				if !cfg.CallbackRetry {
-					break
-				}
-
-				// Wait before retry
-				s.DebugWith("Waiting before callback retry", slog.F("interval", s.keepalive))
-				time.Sleep(s.keepalive)
-			}
-		}()
-	}
 
 	// Capture Interrupt Signal to toggle log output and activate Console
 	if cfg.Headless {

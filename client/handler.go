@@ -23,8 +23,8 @@ func (c *client) buildRouter() http.Handler {
 	// Accepted operations based on mode
 	acceptedOps := []string{}
 	if c.isListener {
-		// Listener Mode: Accepts connections from Servers (Gateway/Operator)
-		acceptedOps = append(acceptedOps, conf.OperationGateway, conf.OperationOperator)
+		// Listener Mode: Accepts connections from Servers
+		acceptedOps = append(acceptedOps, conf.OperationGateway)
 	}
 	if c.isBeacon {
 		// Beacon Mode: Accepts connections from Beacons

@@ -107,7 +107,7 @@ func (ctx *SftpCommandContext) GetTargetID() int64   { return ctx.targetID }
 func (ctx *SftpCommandContext) setCwd(path string, isRemote bool) {
 	if isRemote {
 		*ctx.remoteCwd = path
-		// Also persist the working directory to the session for gateway mode tracking
+		// Also persist the working directory to the session for tracking across runs
 		if ctx.session != nil {
 			ctx.session.SetSftpWorkingDir(path)
 		}

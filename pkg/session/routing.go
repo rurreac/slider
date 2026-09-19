@@ -17,7 +17,7 @@ import (
 )
 
 // HandleIncomingChannels processes new SSH channels
-// This works for ANY role - client, server, gateway, or listener
+// This works for ANY role - client, server, or listener
 func (s *BidirectionalSession) HandleIncomingChannels(newChannels <-chan ssh.NewChannel) {
 	for nc := range newChannels {
 		go func() { _ = s.RouteChannel(nc, nc.ChannelType()) }()
@@ -85,14 +85,6 @@ func (s *BidirectionalSession) RouteChannel(nc ssh.NewChannel, channelType strin
 	case conf.SSHChannelInitSize:
 		// All roles can handle init-size (initial terminal dimensions)
 		err = s.HandleInitSize(nc)
-
-	case conf.SSHChannelSliderConnect:
-		if s.router != nil && s.applicationServer != nil {
-			err = s.router.Route(nc, s, s.applicationServer)
-		} else {
-			s.rejectChannel(nc, channelType, "slider-connect only supported with application router/server")
-			return nil
-		}
 
 	case conf.SSHChannelSliderBeacon:
 		if s.router != nil && s.applicationServer != nil {

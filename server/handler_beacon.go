@@ -68,10 +68,7 @@ func (s *server) HandleBeaconConnect(conn net.Conn, parentSessionID int64) {
 	s.sessionTrack.SessionActive++
 	s.sessionTrackMutex.Unlock()
 
-	defer func() {
-		s.dropWebSocketSession(biSession)
-		s.NotifyUpstreamDisconnect(biSession.GetID())
-	}()
+	defer s.dropWebSocketSession(biSession)
 
 	s.NewSSHServer(biSession)
 }

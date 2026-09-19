@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slider/pkg/conf"
-	"slider/pkg/instance"
 	"slider/pkg/instance/socks"
-	"slider/pkg/remote"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -150,26 +148,6 @@ func listSocksSessions(svr *server, ui UserInterface) error {
 			}
 		}
 
-		// List remote session SOCKS servers
-		unifiedMap := svr.ResolveUnifiedSessions()
-		for unifiedID, uSess := range unifiedMap {
-			if uSess.GatewayID != 0 { // Remote session
-				socksKey := fmt.Sprintf("socks:%d:%v", uSess.GatewayID, uSess.Path)
-				svr.remoteSessionsMutex.Lock()
-				if state, ok := svr.remoteSessions[socksKey]; ok {
-					if state.SocksInstance != nil && state.SocksInstance.IsEnabled() {
-						port, pErr := state.SocksInstance.GetEndpointPort()
-						if pErr != nil {
-							port = 0
-						}
-						_, _ = fmt.Fprintf(tw, "\tSESSION\t%d\t%d\t\n", unifiedID, port)
-						totalSocks++
-					}
-				}
-				svr.remoteSessionsMutex.Unlock()
-			}
-		}
-
 		_, _ = fmt.Fprintln(tw)
 		_ = tw.Flush()
 	}
@@ -241,57 +219,29 @@ func createLocalSocksServer(svr *server, ui UserInterface, port int, expose bool
 
 // killSessionSocksServer kills a SOCKS server for a specific session
 func killSessionSocksServer(svr *server, ui UserInterface, sessionID int) error {
-	var uSess UnifiedSession
-	var isRemote bool
-
 	// Resolve Unified Sessions
 	unifiedMap := svr.ResolveUnifiedSessions()
-	if val, ok := unifiedMap[int64(sessionID)]; ok {
-		if strings.HasPrefix(val.Role, "operator") {
-			return fmt.Errorf("socks command not allowed against operator roles")
-		}
-		uSess = val
-		isRemote = uSess.GatewayID != 0
-	} else {
+	val, ok := unifiedMap[int64(sessionID)]
+	if !ok {
 		return fmt.Errorf("unknown session ID %d", sessionID)
 	}
+	if strings.HasPrefix(val.Role, "operator") {
+		return fmt.Errorf("socks command not allowed against operator roles")
+	}
+	uSess := val
 
-	if !isRemote {
-		// Local Strategy - kill local session SOCKS
-		session, err := svr.GetSession(int(uSess.ActualID))
-		if err != nil {
-			return fmt.Errorf("local session %d not found", uSess.ActualID)
-		}
-
-		if !session.GetSocksInstance().IsEnabled() {
-			return fmt.Errorf("session %d does not have an active SOCKS server", sessionID)
-		}
-
-		if dErr := session.GetSocksInstance().Stop(); dErr != nil {
-			return fmt.Errorf("failed to disable SOCKS: %w", dErr)
-		}
-
-		ui.PrintSuccess("SOCKS server stopped for session %d", sessionID)
-		return nil
+	session, err := svr.GetSession(int(uSess.ActualID))
+	if err != nil {
+		return fmt.Errorf("local session %d not found", uSess.ActualID)
 	}
 
-	// Remote Strategy - kill remote session SOCKS
-	socksKey := fmt.Sprintf("socks:%d:%v", uSess.GatewayID, uSess.Path)
-	svr.remoteSessionsMutex.Lock()
-	state, ok := svr.remoteSessions[socksKey]
-	svr.remoteSessionsMutex.Unlock()
-
-	if !ok || state.SocksInstance == nil || !state.SocksInstance.IsEnabled() {
+	if !session.GetSocksInstance().IsEnabled() {
 		return fmt.Errorf("session %d does not have an active SOCKS server", sessionID)
 	}
 
-	if dErr := state.SocksInstance.Stop(); dErr != nil {
-		return fmt.Errorf("failed to stop SOCKS: %w", dErr)
+	if dErr := session.GetSocksInstance().Stop(); dErr != nil {
+		return fmt.Errorf("failed to disable SOCKS: %w", dErr)
 	}
-
-	svr.remoteSessionsMutex.Lock()
-	delete(svr.remoteSessions, socksKey)
-	svr.remoteSessionsMutex.Unlock()
 
 	ui.PrintSuccess("SOCKS server stopped for session %d", sessionID)
 	return nil
@@ -299,142 +249,56 @@ func killSessionSocksServer(svr *server, ui UserInterface, sessionID int) error 
 
 // createSessionSocksServer creates a SOCKS server for a specific session
 func createSessionSocksServer(svr *server, ui UserInterface, sessionID int, port int, expose bool) error {
-	var uSess UnifiedSession
-	var isRemote bool
-
 	// Resolve Unified Sessions
 	unifiedMap := svr.ResolveUnifiedSessions()
-	if val, ok := unifiedMap[int64(sessionID)]; ok {
-		if strings.HasPrefix(val.Role, "operator") {
-			return fmt.Errorf("socks command not allowed against operator roles")
-		}
-		uSess = val
-		isRemote = uSess.GatewayID != 0
-	} else {
+	val, ok := unifiedMap[int64(sessionID)]
+	if !ok {
 		return fmt.Errorf("unknown session ID %d", sessionID)
 	}
+	if strings.HasPrefix(val.Role, "operator") {
+		return fmt.Errorf("socks command not allowed against operator roles")
+	}
+	uSess := val
 
-	if !isRemote {
-		// Local Strategy
-		session, err := svr.GetSession(int(uSess.ActualID))
-		if err != nil {
-			return fmt.Errorf("local session %d not found", uSess.ActualID)
+	session, err := svr.GetSession(int(uSess.ActualID))
+	if err != nil {
+		return fmt.Errorf("local session %d not found", uSess.ActualID)
+	}
+
+	if session.GetSocksInstance().IsEnabled() {
+		if port, pErr := session.GetSocksInstance().GetEndpointPort(); pErr == nil {
+			return fmt.Errorf("socks endpoint already running on port: %d", port)
 		}
+		return nil
+	}
+	ui.PrintInfo("Enabling Socks Endpoint in the background")
 
-		if session.GetSocksInstance().IsEnabled() {
-			if port, pErr := session.GetSocksInstance().GetEndpointPort(); pErr == nil {
-				return fmt.Errorf("socks endpoint already running on port: %d", port)
+	notifier := make(chan error, 1)
+	defer close(notifier)
+	socksTicker := time.NewTicker(conf.EndpointTickerInterval)
+	defer socksTicker.Stop()
+	timeout := time.After(conf.Timeout)
+
+	// Need to figure out a way to better use that error if needed
+	go func() { _ = session.EnableSocks(port, expose, notifier) }()
+
+	for {
+		select {
+		case nErr := <-notifier:
+			if nErr != nil {
+				return fmt.Errorf("endpoint error: %w", nErr)
 			}
-			return nil
-		}
-		ui.PrintInfo("Enabling Socks Endpoint in the background")
-
-		notifier := make(chan error, 1)
-		defer close(notifier)
-		socksTicker := time.NewTicker(conf.EndpointTickerInterval)
-		defer socksTicker.Stop()
-		timeout := time.After(conf.Timeout)
-
-		// Need to figure out a way to better use that error if needed
-		go func() { _ = session.EnableSocks(port, expose, notifier) }()
-
-		for {
-			select {
-			case nErr := <-notifier:
-				if nErr != nil {
-					return fmt.Errorf("endpoint error: %w", nErr)
-				}
-			case <-socksTicker.C:
-				if session.GetSocksInstance() != nil {
-					port, portErr := session.GetSocksInstance().GetEndpointPort()
-					if port == 0 || portErr != nil {
-						continue
-					}
-					ui.PrintSuccess("Socks Endpoint running on port: %d", port)
-					return nil
-				}
-			case <-timeout:
-				return fmt.Errorf("socks endpoint reached timeout trying to start")
-			}
-		}
-	} else {
-		// Remote Strategy
-		key := fmt.Sprintf("socks:%d:%v", uSess.GatewayID, uSess.Path)
-		svr.remoteSessionsMutex.Lock()
-		if _, ok := svr.remoteSessions[key]; !ok {
-			svr.remoteSessions[key] = &RemoteSessionState{}
-		}
-		state := svr.remoteSessions[key]
-		svr.remoteSessionsMutex.Unlock()
-
-		if state.SocksInstance != nil && state.SocksInstance.IsEnabled() {
-			if port, pErr := state.SocksInstance.GetEndpointPort(); pErr == nil {
-				return fmt.Errorf("socks endpoint already running on port: %d", port)
-			}
-			return nil
-		}
-
-		// Setup Remote Connection using GatewayID
-		gatewaySession, err := svr.GetSession(int(uSess.GatewayID))
-		if err != nil {
-			return fmt.Errorf("gateway session %d not found", uSess.GatewayID)
-		}
-
-		// Construct Target Path
-		target := append([]int64{}, uSess.Path...)
-		target = append(target, uSess.ActualID)
-
-		remoteConn := remote.NewProxy(gatewaySession, target)
-
-		// Configure Instance
-		config := instance.New(&instance.Config{
-			Logger:       svr.Logger,
-			SessionID:    uSess.UnifiedID, // Use UnifiedID for logging
-			EndpointType: instance.SocksEndpoint,
-		})
-		config.SetSSHConn(remoteConn)
-		config.SetExpose(expose)
-
-		ui.PrintInfo("Enabling Remote Socks Endpoint in the background")
-
-		// Start non-blocking
-		notifier := make(chan error, 1)
-		defer close(notifier)
-		go func() {
-			if err := config.StartEndpoint(port); err != nil {
-				notifier <- err
-			}
-		}()
-
-		svr.remoteSessionsMutex.Lock()
-		state.SocksInstance = config
-		svr.remoteSessionsMutex.Unlock()
-
-		// Wait for startup or error
-		socksTicker := time.NewTicker(conf.EndpointTickerInterval)
-		defer socksTicker.Stop()
-		timeout := time.After(conf.Timeout)
-
-		for {
-			select {
-			case nErr := <-notifier:
-				if nErr != nil {
-					// Cleanup on failure
-					svr.remoteSessionsMutex.Lock()
-					state.SocksInstance = nil
-					svr.remoteSessionsMutex.Unlock()
-					return fmt.Errorf("failed to start remote socks: %w", nErr)
-				}
-			case <-socksTicker.C:
-				port, pErr := config.GetEndpointPort()
-				if port == 0 || pErr != nil {
+		case <-socksTicker.C:
+			if session.GetSocksInstance() != nil {
+				port, portErr := session.GetSocksInstance().GetEndpointPort()
+				if port == 0 || portErr != nil {
 					continue
 				}
-				ui.PrintSuccess("Remote Socks Endpoint running on port: %d Target: %s", port, target)
+				ui.PrintSuccess("Socks Endpoint running on port: %d", port)
 				return nil
-			case <-timeout:
-				return fmt.Errorf("remote socks endpoint reached timeout trying to start")
 			}
+		case <-timeout:
+			return fmt.Errorf("socks endpoint reached timeout trying to start")
 		}
 	}
 }

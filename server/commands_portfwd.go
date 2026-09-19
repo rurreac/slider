@@ -11,7 +11,6 @@ import (
 
 	"slider/pkg/conf"
 	"slider/pkg/instance"
-	"slider/pkg/remote"
 
 	"github.com/spf13/pflag"
 )
@@ -92,7 +91,6 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 	// Resolve Unified Sessions
 	unifiedMap := svr.ResolveUnifiedSessions()
 	var uSess UnifiedSession
-	var isRemote bool
 
 	if *pSession > 0 {
 		if val, ok := unifiedMap[int64(*pSession)]; ok {
@@ -100,7 +98,6 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 				return fmt.Errorf("portfwd command not allowed against operator roles")
 			}
 			uSess = val
-			isRemote = uSess.GatewayID != 0
 		} else {
 			return fmt.Errorf("unknown session ID %d", *pSession)
 		}
@@ -119,79 +116,22 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 			totalGlobalTcpIp += listSessionForwarding(tw, sItem.GetID(), sItem.GetSSHInstance())
 		}
 
-		// Remote Sessions Listing
-		svr.remoteSessionsMutex.Lock()
-		keys := slices.Collect(maps.Keys(svr.remoteSessions))
-		svr.remoteSessionsMutex.Unlock()
-
-		for _, key := range keys {
-			svr.remoteSessionsMutex.Lock()
-			state := svr.remoteSessions[key]
-			svr.remoteSessionsMutex.Unlock()
-
-			if state.SSHInstance != nil {
-				totalGlobalTcpIp += listSessionForwarding(tw, state.SSHInstance.SessionID, state.SSHInstance)
-			}
-		}
-
 		ui.PrintInfo("Active Port Forwards: %d\n", totalGlobalTcpIp)
 		return nil
 	}
 
 	// Flags Processing
-	var fwdInstance *instance.Config
-	if !isRemote {
-		// Local Strategy
-		if *pSession <= 0 {
-			return fmt.Errorf("invalid session ID")
-		}
-		bidirSession, err := svr.GetSession(int(uSess.ActualID))
-		if err != nil {
-			return fmt.Errorf("local session %d not found", uSess.ActualID)
-		}
+	if *pSession <= 0 {
+		return fmt.Errorf("invalid session ID")
+	}
+	bidirSession, err := svr.GetSession(int(uSess.ActualID))
+	if err != nil {
+		return fmt.Errorf("local session %d not found", uSess.ActualID)
+	}
 
-		fwdInstance = bidirSession.GetSSHInstance()
-		if fwdInstance == nil {
-			return fmt.Errorf("ssh instance not found for session %d", uSess.ActualID)
-		}
-	} else {
-		// Remote Strategy
-		key := fmt.Sprintf("portfwd:%d:%v", uSess.GatewayID, uSess.Path)
-		svr.remoteSessionsMutex.Lock()
-		if _, ok := svr.remoteSessions[key]; !ok {
-			svr.remoteSessions[key] = &RemoteSessionState{}
-		}
-		state := svr.remoteSessions[key]
-		svr.remoteSessionsMutex.Unlock()
-
-		// Ensure SSHInstance exists (generic)
-		if state.SSHInstance == nil {
-			gatewaySession, err := svr.GetSession(int(uSess.GatewayID))
-			if err != nil {
-				return fmt.Errorf("gateway session %d not found", uSess.GatewayID)
-			}
-
-			target := append([]int64{}, uSess.Path...)
-			target = append(target, uSess.ActualID)
-
-			remoteConn := remote.NewProxy(gatewaySession, target)
-
-			config := instance.New(&instance.Config{
-				Logger:       svr.Logger,
-				SessionID:    uSess.UnifiedID,
-				EndpointType: instance.SshEndpoint,
-			})
-			config.SetSSHConn(remoteConn)
-
-			svr.remoteSessionsMutex.Lock()
-			state.SSHInstance = config
-			svr.remoteSessionsMutex.Unlock()
-		}
-
-		fwdInstance = state.SSHInstance
-		if fwdInstance == nil {
-			return fmt.Errorf("ssh instance not found for session %d", uSess.UnifiedID)
-		}
+	fwdInstance := bidirSession.GetSSHInstance()
+	if fwdInstance == nil {
+		return fmt.Errorf("ssh instance not found for session %d", uSess.ActualID)
 	}
 
 	if *pLocal {

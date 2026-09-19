@@ -24,22 +24,19 @@ const (
 
 // Slider Specific Channel Types
 const (
-	SSHChannelSFTP          = "sftp"
-	SSHChannelSocks5        = "socks5"
-	SSHChannelInitSize      = "init-size" // payload: json.Marshal(types.TermDimensions)
-	SSHChannelSliderConnect = "slider-connect"
-	SSHChannelSliderBeacon  = "slider-beacon"
-	SSHChannelDirectUDP     = "direct-udp"
-	SSHChannelForwardedUDP  = "forwarded-udp"
+	SSHChannelSFTP         = "sftp"
+	SSHChannelSocks5       = "socks5"
+	SSHChannelInitSize     = "init-size" // payload: json.Marshal(types.TermDimensions)
+	SSHChannelSliderBeacon = "slider-beacon"
+	SSHChannelDirectUDP    = "direct-udp"
+	SSHChannelForwardedUDP = "forwarded-udp"
 )
 
 // Slider Specific Request Types
 const (
 	SSHRequestClientInfo         = "client-info"          // payload: json.Marshal(interpreter.Info)
 	SSHRequestWindowSize         = "window-size"          // payload: json.Marshal(types.TermDimensions)
-	SSHRequestSliderSessions     = "slider-sessions"      // payload: json.Marshal(GetRemoteSessionsRequest)
-	SSHRequestSliderTCPIPForward = "slider-tcpip-forward" // payload: json.Marshal(types.ForwardRequestPayload)
-	SSHRequestSliderEvent        = "slider-event"         // payload: json.Marshal(eventRequest)
+	SSHRequestSliderTCPIPForward = "slider-tcpip-forward" // payload: json.Marshal(types.CustomTcpIpFwdRequest)
 	SSHRequestShutdown           = "shutdown"
 	SSHRequestSliderUDPForward   = "slider-udp-forward"
 )
