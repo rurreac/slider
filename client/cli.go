@@ -19,7 +19,7 @@ func NewCommand() *cobra.Command {
 		fingerprint   string
 		key           string
 		listenerOn    bool
-		beaconOn      bool
+		relayOn       bool
 		port          int
 		address       string
 		retry         bool
@@ -78,7 +78,7 @@ to the defined Slider Server.`,
 				Fingerprint:   fingerprint,
 				Key:           key,
 				ListenerOn:    listenerOn,
-				BeaconOn:      beaconOn,
+				RelayOn:       relayOn,
 				Port:          port,
 				Address:       address,
 				Retry:         retry,
@@ -117,7 +117,7 @@ to the defined Slider Server.`,
 	cmd.Flags().StringVar(&fingerprint, "fingerprint", "", "Server fingerprint for host verification (listener)")
 	cmd.Flags().StringVar(&key, "key", "", "Private key for authenticating to a Server")
 	cmd.Flags().BoolVar(&listenerOn, "listener", false, "Client will listen for incoming Server connections")
-	cmd.Flags().BoolVar(&beaconOn, "beacon", false, "Client will also act as a Pivot (accepts Agents, connects to Server)")
+	cmd.Flags().BoolVar(&relayOn, "relay", false, "Client will also act as a Relay (accepts Agents, connects to Server)")
 	cmd.Flags().IntVar(&port, "port", 8081, "Listener port")
 	cmd.Flags().StringVar(&address, "address", "0.0.0.0", "Address the Listener will bind to")
 	cmd.Flags().BoolVar(&retry, "retry", false, "Retries reconnection indefinitely")
@@ -140,7 +140,7 @@ to the defined Slider Server.`,
 	}
 
 	// Mark mutual exclusions
-	cmd.MarkFlagsMutuallyExclusive("listener", "beacon")
+	cmd.MarkFlagsMutuallyExclusive("listener", "relay")
 	cmd.MarkFlagsMutuallyExclusive("listener", "key")
 	cmd.MarkFlagsMutuallyExclusive("listener", "dns")
 	cmd.MarkFlagsMutuallyExclusive("listener", "retry")

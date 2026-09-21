@@ -27,7 +27,7 @@ type Config struct {
 	Fingerprint   string
 	Key           string
 	ListenerOn    bool
-	BeaconOn      bool
+	RelayOn       bool
 	Port          int
 	Address       string
 	Retry         bool
@@ -124,9 +124,9 @@ func RunClient(cfg *Config) {
 		"Sec-WebSocket-Operation": {conf.OperationAgent},
 	}
 
-	if cfg.ListenerOn || cfg.BeaconOn {
+	if cfg.ListenerOn || cfg.RelayOn {
 		c.isListener = cfg.ListenerOn
-		c.isBeacon = cfg.BeaconOn
+		c.isRelay = cfg.RelayOn
 		c.serverHeader = cfg.ServerHeader
 
 		if cfg.TemplatePath != "" {
@@ -250,7 +250,7 @@ func RunClient(cfg *Config) {
 		if cfg.ListenerOn {
 			<-shutdown
 		} else {
-			c.Logger.Fatalf("No server URL and no listener/beacon enabled")
+			c.Logger.Fatalf("No server URL and no listener/relay enabled")
 		}
 	}
 

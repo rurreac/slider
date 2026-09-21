@@ -9,9 +9,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// BeaconChannelHandler handles "slider-beacon" SSH channels
+// RelayChannelHandler handles "slider-relay" SSH channels
 // It wraps the channel as a net.Conn and initiates a new server session
-func (s *server) BeaconChannelHandler(nc ssh.NewChannel, sess session.Session, srv session.ApplicationServer) error {
+func (s *server) RelayChannelHandler(nc ssh.NewChannel, sess session.Session, srv session.ApplicationServer) error {
 	channel, reqs, err := nc.Accept()
 	if err != nil {
 		return err
@@ -22,18 +22,18 @@ func (s *server) BeaconChannelHandler(nc ssh.NewChannel, sess session.Session, s
 	conn := sconn.SSHChannelToNetConn(channel)
 
 	// Handle as new session, passing the parent session ID for network path tracking
-	go s.HandleBeaconConnect(conn, sess.GetID())
+	go s.HandleRelayConnect(conn, sess.GetID())
 
 	return nil
 }
 
-// HandleBeaconConnect handles incoming Beacon connections tunneled via SSH channels
-// parentSessionID is the session ID of the beacon that tunneled this connection (for network path tracking)
-func (s *server) HandleBeaconConnect(conn net.Conn, parentSessionID int64) {
-	s.DebugWith("Processing new Beacon connection",
+// HandleRelayConnect handles incoming Relay connections tunneled via SSH channels
+// parentSessionID is the session ID of the relay that tunneled this connection (for network path tracking)
+func (s *server) HandleRelayConnect(conn net.Conn, parentSessionID int64) {
+	s.DebugWith("Processing new Relay connection",
 		slog.F("remote_addr", conn.RemoteAddr().String()))
 
-	// Create session for Beacon agent
+	// Create session for Relay agent
 	// We pass nil for wsConn since this is a raw connection
 	// We will set rawConn manually
 	remoteAddr := conn.RemoteAddr().String()
@@ -53,7 +53,7 @@ func (s *server) HandleBeaconConnect(conn net.Conn, parentSessionID int64) {
 		opts,
 	)
 
-	// Set Beacon specific fields
+	// Set Relay specific fields
 	biSession.SetRawConn(conn)
 	// Track parent session for network path visualization
 	biSession.SetParentSessionID(parentSessionID)

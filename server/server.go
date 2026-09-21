@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"slider/pkg/conf"
 	"slider/pkg/instance/socks"
 	"slider/pkg/interpreter"
 	"slider/pkg/remote"
@@ -79,9 +80,9 @@ func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
 		netConn = sconn.WsConnToNetConn(biSession.GetWebSocketConn())
 		transportType = "Websocket"
 	} else {
-		// Raw connection - Beacon Tunnel
+		// Raw connection - Relay Tunnel
 		netConn = biSession.GetRawConn()
-		transportType = "Beacon Tunnel"
+		transportType = "Relay Tunnel"
 	}
 
 	if netConn == nil {
@@ -159,7 +160,7 @@ func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
 	// Create and configure application router
 	appRouter := remote.NewRouter(s.Logger)
 	// Register handlers available to ALL sessions
-	appRouter.RegisterHandler("slider-beacon", s.BeaconChannelHandler)
+	appRouter.RegisterHandler(conf.SSHChannelSliderRelay, s.RelayChannelHandler)
 	biSession.SetRouter(appRouter)
 
 	// Use centralized channel routing

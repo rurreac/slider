@@ -86,11 +86,11 @@ func (s *BidirectionalSession) RouteChannel(nc ssh.NewChannel, channelType strin
 		// All roles can handle init-size (initial terminal dimensions)
 		err = s.HandleInitSize(nc)
 
-	case conf.SSHChannelSliderBeacon:
+	case conf.SSHChannelSliderRelay:
 		if s.router != nil && s.applicationServer != nil {
 			err = s.router.Route(nc, s, s.applicationServer)
 		} else {
-			s.rejectChannel(nc, channelType, "beacon channels only supported with application router/server")
+			s.rejectChannel(nc, channelType, "relay channels only supported with application router/server")
 			return nil
 		}
 

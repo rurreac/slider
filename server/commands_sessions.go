@@ -60,7 +60,7 @@ func (s *server) createUnifiedFromLocal(sess *session.BidirectionalSession) Unif
 	uSess := UnifiedSession{
 		UnifiedID: sess.GetID(),
 		ActualID:  sess.GetID(),
-		OwnerID:   sess.GetParentSessionID(), // 0 for direct, parent ID for beacon-tunneled
+		OwnerID:   sess.GetParentSessionID(), // 0 for direct, parent ID for relay-tunneled
 		BaseInfo:  sess.GetPeerInfo(),
 	}
 
@@ -139,8 +139,8 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 			}
 			sort.Ints(keys)
 
-			// Build set of sessions that have children (beacons)
-			// A session is a beacon if other sessions have it as their OwnerID
+			// Build set of sessions that have children (relays)
+			// A session is a relay if other sessions have it as their OwnerID
 			hasChildren := make(map[int64]bool)
 			for _, uSess := range unifiedMap {
 				if uSess.OwnerID != 0 {
@@ -206,8 +206,8 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 				// Build role display
 				roleDisplay := uSess.Role
 				if hasChildren[uSess.UnifiedID] {
-					// Beacon
-					roleDisplay += "·B"
+					// Relay
+					roleDisplay += "·R"
 				}
 
 				_, _ = fmt.Fprintf(tw, "\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n",

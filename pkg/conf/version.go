@@ -17,7 +17,7 @@ const Banner = `
 
 var (
 	Version = "development"
-	Proto   = "slider-v2"
+	Proto   = "slider-v3"
 	binOS   = runtime.GOOS
 	binArch = runtime.GOARCH
 	commit  = "undefined"

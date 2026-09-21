@@ -27,7 +27,7 @@ const (
 	SSHChannelSFTP         = "sftp"
 	SSHChannelSocks5       = "socks5"
 	SSHChannelInitSize     = "init-size" // payload: json.Marshal(types.TermDimensions)
-	SSHChannelSliderBeacon = "slider-beacon"
+	SSHChannelSliderRelay  = "slider-relay"
 	SSHChannelDirectUDP    = "direct-udp"
 	SSHChannelForwardedUDP = "forwarded-udp"
 )

@@ -85,7 +85,7 @@ Flags:
       --listener-cert string         Certificate for SSL listener
       --listener-key string          Key for SSL listener
       --port int                     port where Server will listen (default 8080)
-      --proto string                 Set your own proto string (default "slider-v1")
+      --proto string                 Set your own proto string (default "slider-v3")
       --verbose string               Adds verbosity [debug|info|warn|error|off] (default "info")
 ```
 
@@ -529,7 +529,6 @@ Usage:
 
 Flags:
       --address string              Address the Listener will bind to (default "0.0.0.0")
-      --beacon                      Client will also act as a Pivot (accepts Agents, connects to Server)
       --caller-log                  Display caller information in logs
       --colorless                   Disables logging colors
       --dns string                  Uses custom DNS server <host[:port]> for resolving server address
@@ -549,7 +548,8 @@ Flags:
       --listener-cert string        Certificate for SSL listener
       --listener-key string         Key for SSL listener
       --port int                    Listener port (default 8081)
-      --proto string                Set your own proto string (default "slider-v1")
+      --proto string                Set your own proto string (default "slider-v3")
+      --relay                       Client will also act as a Relay (accepts Agents, connects to Server)
       --retry                       Retries reconnection indefinitely
       --tls-cert string             TLS client Certificate
       --tls-key string              TLS client Key
@@ -579,17 +579,17 @@ it to this one.
 Keepalive ensures that non listener clients terminate their connection to the server and shutdown, completely disabling
 the keepalive will leave not listener clients hanging forever.
 
-#### Beacon Client Flags
+#### Relay Client Flags
 
-##### `--beacon`, `--address` and `--port`:
-A Client can run in Beacon mode (`--beacon`), in this mode it connects to the Server while also accepting connections from child agents (clients) on a bound address (`--address`) and port (`--port`).
+##### `--relay`, `--address` and `--port`:
+A Client can run in Relay mode (`--relay`), in this mode it connects to the Server while also accepting connections from child agents (clients) on a bound address (`--address`) and port (`--port`).
 
-When a Child agent connects to the Beacon, this one passes the client's raw network connection to the first available Server in the chain. The server would then handle and authenticate the connection while the Beacon just passes through the connection.
+When a Child agent connects to the Relay, this one passes the client's raw network connection to the first available Server in the chain. The server would then handle and authenticate the connection while the Relay just passes through the connection.
 
-A client wanting to connect to a Server with certificates enabled through a Beacon must connect to the Beacon using HTTPS even though the Beacon is not configured with certificates, so that Secure Websocket connections are used. 
-If the Server is also providing a CA certificate (mTLS), the client must connect to the beacon using a certificate and key generated from the same CA.
+A client wanting to connect to a Server with certificates enabled through a Relay must connect to the Relay using HTTPS even though the Relay is not configured with certificates, so that Secure Websocket connections are used. 
+If the Server is also providing a CA certificate (mTLS), the client must connect to the relay using a certificate and key generated from the same CA.
 
-The `--beacon` client cannot be `--listener` at the same time.
+The `--relay` client cannot be `--listener` at the same time.
 
 #### Listener Client Flags
 

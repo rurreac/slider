@@ -11,21 +11,21 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// handleBeaconConnection handles incoming connections from other agents and tunnels
+// handleRelayConnection handles incoming connections from other agents and tunnels
 // the connection to the Server as a transparent proxy
-func (c *client) handleBeaconConnection(w http.ResponseWriter, r *http.Request) {
+func (c *client) handleRelayConnection(w http.ResponseWriter, r *http.Request) {
 	// Upgrade to WebSocket
 	upgrader := listener.DefaultWebSocketUpgrader
 	wsConn, err := upgrader.Upgrade(w, r, c.httpHeaders)
 	if err != nil {
-		c.Logger.ErrorWith("Failed to upgrade Beacon client",
+		c.Logger.ErrorWith("Failed to upgrade Relay client",
 			slog.F("host", r.Host),
 			slog.F("err", err))
 		return
 	}
 	defer func() { _ = wsConn.Close() }()
 
-	c.Logger.InfoWith("Beacon Connection Received",
+	c.Logger.InfoWith("Relay Connection Received",
 		slog.F("remote_addr", wsConn.RemoteAddr().String()))
 
 	// Find the Server session
@@ -42,17 +42,17 @@ func (c *client) handleBeaconConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Open a Beacon channel on the Server session
-	channel, reqs, err := upstreamClient.OpenChannel(conf.SSHChannelSliderBeacon, nil)
+	// Open a Relay channel on the Server session
+	channel, reqs, err := upstreamClient.OpenChannel(conf.SSHChannelSliderRelay, nil)
 	if err != nil {
-		c.Logger.ErrorWith("Failed to open Beacon channel to server",
+		c.Logger.ErrorWith("Failed to open Relay channel to server",
 			slog.F("err", err))
 		return
 	}
 	defer func() { _ = channel.Close() }()
 	go ssh.DiscardRequests(reqs)
 
-	c.Logger.InfoWith("Beacon Tunnel Established",
+	c.Logger.InfoWith("Relay Tunnel Established",
 		slog.F("upstream_session", upstreamSess.GetID()),
 		slog.F("child_addr", wsConn.RemoteAddr().String()))
 
@@ -60,7 +60,7 @@ func (c *client) handleBeaconConnection(w http.ResponseWriter, r *http.Request) 
 	childConn := sconn.WsConnToNetConn(wsConn)
 	tx, rx := sio.PipeWithCancel(childConn, channel)
 
-	c.Logger.DebugWith("Beacon Tunnel Closed",
+	c.Logger.DebugWith("Relay Tunnel Closed",
 		slog.F("tx_bytes", tx),
 		slog.F("rx_bytes", rx))
 }

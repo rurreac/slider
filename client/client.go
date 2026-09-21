@@ -43,7 +43,7 @@ type client struct {
 	sessionTrack      *sessionTrack
 	sessionTrackMutex sync.Mutex
 	isListener        bool
-	isBeacon          bool
+	isRelay           bool
 	firstRun          bool
 	customProto       string
 	interpreter       *interpreter.Interpreter

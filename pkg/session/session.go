@@ -23,7 +23,7 @@ type BidirectionalSession struct {
 
 	// Network Connections / WebSocket Connection are mutually exclusive
 	wsConn  *websocket.Conn // WebSocket underlying connection
-	rawConn net.Conn        // Raw underlying Beacon connection
+	rawConn net.Conn        // Raw underlying Relay connection
 
 	// SSH Connections - exactly one will be set based on role:
 	// - AgentRole/OperatorRole (Initiator): sshClient is set
@@ -39,7 +39,7 @@ type BidirectionalSession struct {
 	initTermSize     types.TermDimensions
 	isListener       bool  // Whether this session is to/from a listener client
 	useAltShell      bool  // Whether to use the alternate shell for execution
-	parentSessionID  int64 // Session ID of the beacon that tunneled this connection (0 if direct)
+	parentSessionID  int64 // Session ID of the relay that tunneled this connection (0 if direct)
 
 	// Channel tracking
 	channels      []ssh.Channel
@@ -64,7 +64,7 @@ type BidirectionalSession struct {
 	shellInstance *instance.Config
 
 	// Application Extensions
-	// Router handles application-specific channels (e.g., slider-beacon)
+	// Router handles application-specific channels (e.g., slider-relay)
 	router ApplicationRouter
 	// ApplicationServer provides access to server-level operations
 	applicationServer ApplicationServer
@@ -187,7 +187,7 @@ func (s *BidirectionalSession) SetRawConn(conn net.Conn) {
 }
 
 // GetRemoteAddr returns the network address of the connected peer
-// Handles both WebSocket and Raw Beacon connections
+// Handles both WebSocket and Raw Relay connections
 func (s *BidirectionalSession) GetRemoteAddr() net.Addr {
 	if s.wsConn != nil {
 		return s.wsConn.RemoteAddr()
@@ -284,7 +284,7 @@ func (s *BidirectionalSession) GetCertInfo() (id int64, fingerprint string) {
 	return s.certInfo.id, s.certInfo.fingerprint
 }
 
-// GetParentSessionID returns the session ID of the beacon that tunneled this connection
+// GetParentSessionID returns the session ID of the relay that tunneled this connection
 // Returns 0 for direct connections
 func (s *BidirectionalSession) GetParentSessionID() int64 {
 	s.sessionMutex.Lock()
@@ -292,7 +292,7 @@ func (s *BidirectionalSession) GetParentSessionID() int64 {
 	return s.parentSessionID
 }
 
-// SetParentSessionID sets the parent session ID for beacon-tunneled connections
+// SetParentSessionID sets the parent session ID for relay-tunneled connections
 func (s *BidirectionalSession) SetParentSessionID(parentID int64) {
 	s.sessionMutex.Lock()
 	defer s.sessionMutex.Unlock()

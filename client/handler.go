@@ -26,8 +26,8 @@ func (c *client) buildRouter() http.Handler {
 		// Listener Mode: Accepts connections from Servers
 		acceptedOps = append(acceptedOps, conf.OperationGateway)
 	}
-	if c.isBeacon {
-		// Beacon Mode: Accepts connections from Beacons
+	if c.isRelay {
+		// Relay Mode: Accepts connections from Agents
 		acceptedOps = append(acceptedOps, conf.OperationAgent)
 	}
 
@@ -36,12 +36,12 @@ func (c *client) buildRouter() http.Handler {
 		if listener.IsSliderWebSocket(r, c.customProto, acceptedOps) {
 			op := r.Header.Get("Sec-WebSocket-Operation")
 
-			// Check if this is a Beacon connection (Only allowed in Beacon mode)
+			// Check if this is an Agent connection (Only allowed in Relay mode)
 			if op == conf.OperationAgent {
-				if c.isBeacon {
-					c.handleBeaconConnection(w, r)
+				if c.isRelay {
+					c.handleRelayConnection(w, r)
 				} else {
-					c.Logger.Warnf("Rejected Beacon connection in non-beacon mode")
+					c.Logger.Warnf("Rejected Agent connection in non-relay mode")
 					w.WriteHeader(http.StatusForbidden)
 				}
 				return
