@@ -1,20 +1,17 @@
 # SLIDER
 
-**Slider** is a server / client in a binary that can act as remote administration tool or basic C2. 
-
-The main purpose of Slider was having a lightweight tool, easy to transfer, that would help with remote administration, 
-and penetration testing, specially on those cases where the use of some frameworks would be limited due to for instance, 
-licenses or other requirements.
+**Slider** is a server / client in a binary. Its main purpose was having a lightweight tool, easy to transfer, 
+that would allow remote development and remote of administration of Home lab servers both securely.  
 
 Slider can be used to: 
-* Send a fully interactive Reverse Shell from Client to Server, 
+* Send a fully interactive Reverse Shell from Client to Server if needed, 
 * Run commands remotely, 
 * Upload / download files, 
 * Run a reverse socks v5 server, 
 * TCP and UDP port forwarding,
 and more.
 
-All through a cyphered connection, while allowing clients and servers authenticate and verify each other through
+All through a cyphered connection, while allowing clients and servers to authenticate and verify each other through
 [Ed25519](https://ed25519.cr.yp.to/) key pairs.
 
 ## How does it work?
@@ -27,7 +24,7 @@ Servers and Clients to each other.
 Once the connectivity is established (a Session is created) all functionality is requested through SSH requests and
 responses with data streamed through SSH Channels or, in some cases, through SSH requests / response payloads.
 
-Clients can also be listeners, in these scenarios Servers will interactively connect to Clients, initiating websocket
+Clients can also be listeners; in these scenarios Servers will interactively connect to Clients, initiating websocket
 client connections while remaining as SSH Servers. 
 
 ## External Dependencies
