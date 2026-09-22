@@ -100,6 +100,9 @@ func (s *server) initRegistry() {
 	if s.authOn {
 		s.commandRegistry.Register(&CertsCommand{})
 	}
+	if s.registryOn {
+		s.commandRegistry.Register(&RegistryCommand{})
+	}
 	// Register other commands here as they are refactored
 }
 

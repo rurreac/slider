@@ -35,6 +35,8 @@ func NewCommand() *cobra.Command {
 		callerLog    bool
 		headless     bool
 		httpConsole  bool
+		registry     bool
+		registryPath string
 	)
 
 	cmd := &cobra.Command{
@@ -73,6 +75,8 @@ its integrated Console by pressing CTR^C at any time.`,
 				CallerLog:    callerLog,
 				Headless:     headless,
 				HttpConsole:  httpConsole,
+				Registry:     registry,
+				RegistryPath: registryPath,
 			}
 
 			// Call the RunServer function
@@ -103,6 +107,8 @@ its integrated Console by pressing CTR^C at any time.`,
 	cmd.Flags().StringVar(&listenerCA, "listener-ca", "", "CA for verifying client certificates")
 	cmd.Flags().BoolVar(&headless, "headless", false, "Disables the internal console (CTR^C) and enables the Websocket Console")
 	cmd.Flags().BoolVar(&httpConsole, "http-console", false, "Enables /console HTTP endpoint")
+	cmd.Flags().BoolVar(&registry, "registry", false, "Tracks connected Clients in a persisted host registry")
+	cmd.Flags().StringVar(&registryPath, "registry-path", "", "Path for reading and/or storing the host registry")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
 	if conf.Version == "development" {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")

@@ -46,6 +46,8 @@ type Config struct {
 	CallerLog    bool
 	Headless     bool
 	HttpConsole  bool
+	Registry     bool   // Enables the persisted host registry (coordinator mode)
+	RegistryPath string // Path for reading and/or storing the host registry
 }
 
 // RunServer starts a server with the given configuration
@@ -206,6 +208,23 @@ func RunServer(cfg *Config) {
 		}
 	}
 
+	if cfg.Registry {
+		s.registryOn = true
+		regPath := cfg.RegistryPath
+		if regPath == "" {
+			regPath = conf.GetSliderHome() + hostRegistryFile
+		}
+		s.registry = newHostRegistry(regPath, log)
+		if lrErr := s.registry.load(); lrErr != nil {
+			s.WarnWith("Failed to load host registry", slog.F("err", lrErr))
+		} else {
+			s.InfoWith("Host registry enabled",
+				slog.F("registry", regPath),
+				slog.F("known_hosts", s.registry.count()))
+		}
+		go s.registryReconcileLoop()
+	}
+
 	if cfg.HttpRedirect != "" {
 		wr, wErr := listener.ResolveURL(cfg.HttpRedirect)
 		if wErr != nil {
@@ -297,6 +316,11 @@ func RunServer(cfg *Config) {
 				consoleToggle = false
 			}
 		}
+	}
+
+	// Flush the latest registry state before exiting so a restart is consistent.
+	if s.registryOn {
+		s.reconcileRegistry(true)
 	}
 
 	s.Infof("Server down...")

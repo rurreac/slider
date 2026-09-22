@@ -61,6 +61,8 @@ type server struct {
 	CertificateAuthority *scrypt.CertificateAuthority
 	customProto          string
 	commandRegistry      *CommandRegistry
+	registry             *hostRegistry // Persisted host catalog (coordinator mode)
+	registryOn           bool
 	localSocks           LocalSocksServer // Local SOCKS server state
 }
 
