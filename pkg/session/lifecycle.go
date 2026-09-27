@@ -278,10 +278,12 @@ func (s *BidirectionalSession) Close() error {
 	// Cancel port forwards (AgentRole)
 	if s.role.IsAgent() {
 		s.fwdMutex.Lock()
-		for _, pfc := range s.revPortFwdMap {
+		for port, pfc := range s.revPortFwdMap {
 			if pfc.StopChan != nil {
 				close(pfc.StopChan)
+				pfc.StopChan = nil
 			}
+			delete(s.revPortFwdMap, port)
 		}
 		s.fwdMutex.Unlock()
 	}
@@ -302,4 +304,58 @@ func GetActiveCount() int64 {
 // GetTotalCount returns the total number of sessions created
 func GetTotalCount() int64 {
 	return atomic.LoadInt64(&sessionCounter)
+}
+
+// NewRelaySession creates an operator-side, relay-backed session for a
+// hub-owned agent. It performs no SSH handshake: every channel the
+// feature code opens (shell, sftp, socks, local forwarding) goes through the
+// supplied opener, which forwards it to the agent via the hub. The
+// endpoints therefore terminate on the operator; the session behaves like a
+// local one to all existing commands.
+func NewRelaySession(
+	logger *slog.Logger,
+	opener instance.ChannelOpener,
+	peerInfo interpreter.BaseInfo,
+	opts *ServerSessionOptions,
+) *BidirectionalSession {
+	id := atomic.AddInt64(&sessionCounter, 1)
+	atomic.AddInt64(&activeCount, 1)
+
+	sess := &BidirectionalSession{
+		logger:        logger,
+		sessionID:     id,
+		role:          OperatorListener,
+		peerRole:      AgentConnector,
+		peerBaseInfo:  peerInfo,
+		relayOpener:   opener,
+		active:        true,
+		KeepAliveChan: make(chan bool, 1),
+		Disconnect:    make(chan bool, 1),
+	}
+
+	if opts != nil {
+		sess.shellInstance = instance.New(&instance.Config{
+			Logger:               logger,
+			SessionID:            id,
+			EndpointType:         instance.ShellEndpoint,
+			CertificateAuthority: opts.CertificateAuthority,
+		})
+		sess.socksInstance = instance.New(&instance.Config{
+			Logger:       logger,
+			SessionID:    id,
+			EndpointType: instance.SocksEndpoint,
+		})
+		sess.sshInstance = instance.New(&instance.Config{
+			Logger:       logger,
+			SessionID:    id,
+			EndpointType: instance.SshEndpoint,
+			ServerKey:    opts.ServerKey,
+			AuthOn:       opts.AuthOn,
+		})
+		sess.shellInstance.SetSSHConn(opener)
+		sess.socksInstance.SetSSHConn(opener)
+		sess.sshInstance.SetSSHConn(opener)
+	}
+
+	return sess
 }

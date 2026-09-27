@@ -63,6 +63,7 @@ func (s *BidirectionalSession) RemoveReversePortForward(port uint32) error {
 
 	if pfc.StopChan != nil {
 		close(pfc.StopChan)
+		pfc.StopChan = nil
 	}
 
 	delete(s.revPortFwdMap, port)

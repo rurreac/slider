@@ -35,35 +35,52 @@ type sessionTrack struct {
 
 type server struct {
 	*slog.Logger
-	sshConf              *ssh.ServerConfig
-	sessionTrack         *sessionTrack
-	sessionTrackMutex    sync.Mutex
-	console              Console
-	serverInterpreter    *interpreter.Interpreter
-	certTrack            *scrypt.CertTrack
-	certTrackMutex       sync.Mutex
-	certJarFile          string
-	authOn               bool
-	fingerprint          string
-	certSaveOn           bool
-	caStoreOn            bool
-	keepalive            time.Duration
-	urlRedirect          *url.URL
-	templatePath         string
-	serverHeader         string
-	statusCode           int
-	serverKey            ssh.Signer
-	host                 string
-	port                 int
-	httpVersion          bool
-	httpHealth           bool
-	httpConsoleOn        bool
-	CertificateAuthority *scrypt.CertificateAuthority
-	customProto          string
-	commandRegistry      *CommandRegistry
-	registry             *hostRegistry // Persisted host catalog (coordinator mode)
-	registryOn           bool
-	localSocks           LocalSocksServer // Local SOCKS server state
+	sshConf               *ssh.ServerConfig
+	sessionTrack          *sessionTrack
+	sessionTrackMutex     sync.Mutex
+	console               Console
+	serverInterpreter     *interpreter.Interpreter
+	certTrack             *scrypt.CertTrack
+	certTrackMutex        sync.Mutex
+	certJarFile           string
+	authOn                bool
+	fingerprint           string
+	certSaveOn            bool
+	caStoreOn             bool
+	keepalive             time.Duration
+	urlRedirect           *url.URL
+	templatePath          string
+	serverHeader          string
+	statusCode            int
+	serverKey             ssh.Signer
+	host                  string
+	port                  int
+	httpVersion           bool
+	httpHealth            bool
+	httpConsoleOn         bool
+	CertificateAuthority  *scrypt.CertificateAuthority
+	customProto           string
+	commandRegistry       *CommandRegistry
+	registry              *hostRegistry // Persisted host catalog (hub mode)
+	registryOn            bool
+	headless              bool                // Hub mode: operator admin endpoint enabled
+	operatorConns         map[string]*hubConn // Attached hubs (operator side)
+	operatorConnsMutex    sync.Mutex
+	inboundOperators      map[ssh.Conn]func() // Connected operators (hub side)
+	inboundOperatorsMutex sync.Mutex
+	relayPool             map[remoteRef]*session.BidirectionalSession // Materialized relay-backed sessions
+	relayPoolMutex        sync.Mutex
+	operatorFwds          map[string]*operatorFwd // Reverse forwards owned by operators, keyed by origin token
+	operatorFwdsMutex     sync.Mutex
+	reverseFwdSeq         int64            // Sequence for reverse-forward origin tokens
+	localSocks            LocalSocksServer // Local SOCKS server state
+}
+
+// operatorFwd records the operator connection that owns a hub-relayed reverse
+// forward, so the agent's returning forwarded channel can be routed back to it.
+type operatorFwd struct {
+	opConn   ssh.Conn
+	targetID int64
 }
 
 // LocalSocksServer tracks a standalone local SOCKS5 server with embedded mutex
@@ -209,7 +226,8 @@ func (s *server) GetInterpreter() *interpreter.Interpreter {
 	return s.serverInterpreter
 }
 
-// GetSession retrieves a session by ID
+// GetSession retrieves a local session by ID. Hub sessions are resolved
+// separately via resolveSessionByHub (with a hub handle).
 // Implements session.ApplicationServer interface
 func (s *server) GetSession(id int) (*session.BidirectionalSession, error) {
 	s.sessionTrackMutex.Lock()
@@ -325,4 +343,15 @@ func (s *server) isLocalIP(ip string) bool {
 		}
 	}
 	return false
+}
+
+// Close closes all inbound operator connections and attached hub connections.
+func (s *server) Close() {
+	s.closeInboundOperators()
+	s.operatorConnsMutex.Lock()
+	for _, c := range s.operatorConns {
+		c.close()
+	}
+	s.operatorConns = make(map[string]*hubConn)
+	s.operatorConnsMutex.Unlock()
 }

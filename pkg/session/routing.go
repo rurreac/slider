@@ -103,10 +103,17 @@ func (s *BidirectionalSession) RouteChannel(nc ssh.NewChannel, channelType strin
 		}
 
 	case conf.SSHChannelForwardedTCPIP:
-		// All roles handle forwarded-tcpip responses
+		// A hub relays operator-owned reverse forwards back to the operator;
+		// otherwise all roles handle forwarded-tcpip responses locally.
+		if s.relayForwardedIfOwned(nc) {
+			return nil
+		}
 		err = s.HandleForwardedTCPIP(nc)
 
 	case conf.SSHChannelForwardedUDP:
+		if s.relayForwardedIfOwned(nc) {
+			return nil
+		}
 		// All roles handle forwarded-udp responses
 		err = sio.HandleForwardedUDPChannel(nc, s.logger, s.sessionID, conf.ForwardingProtocolUDP)
 
@@ -303,6 +310,24 @@ func (s *BidirectionalSession) HandleSocks(nc ssh.NewChannel) error {
 	s.logger.DebugWith("SOCKS5 server connection closed",
 		slog.F("session_id", s.sessionID))
 	return nil
+}
+
+// forwardedRelayer is implemented by an application server (a hub) that wants to
+// relay an agent-initiated forwarded channel to the operator that owns it,
+// instead of handling it locally. It returns true when it has claimed the
+// channel.
+type forwardedRelayer interface {
+	RelayForwardedChannel(nc ssh.NewChannel) bool
+}
+
+// relayForwardedIfOwned offers an agent-initiated forwarded channel to the
+// application server for hub relay. It returns true only when the server claims
+// it; otherwise the caller handles the channel locally as before.
+func (s *BidirectionalSession) relayForwardedIfOwned(nc ssh.NewChannel) bool {
+	if r, ok := s.applicationServer.(forwardedRelayer); ok {
+		return r.RelayForwardedChannel(nc)
+	}
+	return false
 }
 
 // HandleForwardedTCPIP handles forwarded-tcpip channels (reverse port forwarding)

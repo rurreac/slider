@@ -266,18 +266,11 @@ func (s *BidirectionalSession) NewSftpClient() (*sftp.Client, error) {
 	s.logger.DebugWith("Opening SFTP channel to client",
 		slog.F("session_id", s.sessionID))
 
-	var sftpChan ssh.Channel
-	var requests <-chan *ssh.Request
-	var err error
-
-	if s.sshClient != nil {
-		sftpChan, requests, err = s.sshClient.OpenChannel(conf.SSHChannelSFTP, nil)
-	} else if s.sshServerConn != nil {
-		sftpChan, requests, err = s.sshServerConn.OpenChannel(conf.SSHChannelSFTP, nil)
-	} else {
+	opener := s.channelOpener()
+	if opener == nil {
 		return nil, fmt.Errorf("no active connection")
 	}
-
+	sftpChan, requests, err := opener.OpenChannel(conf.SSHChannelSFTP, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open SFTP channel: %v", err)
 	}

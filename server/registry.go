@@ -17,12 +17,12 @@ import (
 
 const (
 	hostRegistryFile = "host-registry.json"
-	// registryReconcileInterval is how often the coordinator refreshes the
+	// registryReconcileInterval is how often the hub refreshes the
 	// registry from live sessions and persists any changes.
 	registryReconcileInterval = 10 * time.Second
 )
 
-// HostEntry is a single host tracked by the coordinator registry. It is the
+// HostEntry is a single host tracked by the hub registry. It is the
 // persisted view of an advertised agent, kept across restarts.
 type HostEntry struct {
 	HostID      string               `json:"host_id"`
@@ -37,7 +37,7 @@ type HostEntry struct {
 }
 
 // hostRegistry is the persisted catalog of hosts that have advertised to the
-// coordinator. It is keyed by a stable host ID derived from identity and system
+// hub. It is keyed by a stable host ID derived from identity and system
 // properties, so a host keeps its entry across reconnects.
 type hostRegistry struct {
 	mu       sync.Mutex
@@ -195,7 +195,7 @@ func (r *hostRegistry) count() int {
 }
 
 // registryReconcileLoop periodically syncs the registry with live sessions and
-// persists any changes. It runs for the lifetime of the coordinator.
+// persists any changes. It runs for the lifetime of the hub.
 func (s *server) registryReconcileLoop() {
 	// Persist the load-normalized state promptly so a restart is consistent.
 	s.reconcileRegistry(true)

@@ -13,6 +13,8 @@ const (
 	AuthLogoutPath = AuthPath + "/logout"
 	ConsolePath    = "/console"
 	ConsoleWsPath  = ConsolePath + "/ws"
+	OperatorPath   = "/operator"
+	OperatorWsPath = OperatorPath + "/ws"
 )
 
 // RouterConfig holds options for enabling/disabling endpoints

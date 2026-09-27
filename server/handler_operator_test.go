@@ -1,0 +1,196 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"slider/pkg/conf"
+	"slider/pkg/interpreter"
+	"slider/pkg/listener"
+	"slider/pkg/sconn"
+	"slider/pkg/scrypt"
+	"slider/pkg/session"
+	"slider/pkg/slog"
+	"slider/pkg/types"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// newHeadlessHub builds a minimal headless hub with its SSH host
+// key and fingerprint set, suitable for driving buildRouter in tests.
+func newHeadlessHub(t *testing.T) *server {
+	t.Helper()
+	kp, err := scrypt.NewServerKeyPair()
+	if err != nil {
+		t.Fatalf("key pair: %v", err)
+	}
+	signer, err := scrypt.SignerFromKey(kp.PrivateKey)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	fp, err := scrypt.GenerateFingerprint(signer.PublicKey())
+	if err != nil {
+		t.Fatalf("fingerprint: %v", err)
+	}
+	sshConf := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-slider-server"}
+	sshConf.AddHostKey(signer)
+
+	return &server{
+		Logger:               slog.NewLogger("hub-test"),
+		sshConf:              sshConf,
+		serverKey:            signer,
+		fingerprint:          fp,
+		CertificateAuthority: kp.CertificateAuthority,
+		sessionTrack:         &sessionTrack{Sessions: make(map[int64]*session.BidirectionalSession)},
+		headless:             true,
+		customProto:          "test-proto",
+		statusCode:           http.StatusOK,
+		urlRedirect:          &url.URL{},
+	}
+}
+
+func injectAgent(s *server, user, host string) {
+	interp := &interpreter.Interpreter{BaseInfo: interpreter.BaseInfo{
+		User: user, Hostname: host, System: "linux", Arch: "amd64",
+	}}
+	sess := session.NewServerFromClientSession(s.Logger, nil, nil, nil, interp, "10.0.0.5", nil)
+	sess.SetPeerInfo(interp.BaseInfo)
+	sess.SetPeerRole(session.AgentConnector)
+	s.sessionTrack.Sessions[sess.GetID()] = sess
+}
+
+// dialOperator connects to a hub's operator endpoint and completes the
+// SSH handshake, verifying the hub fingerprint.
+func dialOperator(t *testing.T, s *server, ts *httptest.Server) ssh.Conn {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + listener.OperatorWsPath
+	wsConn, _, dErr := listener.DefaultWebSocketDialer.Dial(wsURL, nil)
+	if dErr != nil {
+		t.Fatalf("operator dial: %v", dErr)
+	}
+	netConn := sconn.WsConnToNetConn(wsConn)
+	clientConf := &ssh.ClientConfig{
+		User: "operator",
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got, gErr := scrypt.GenerateFingerprint(key)
+			if gErr != nil {
+				return gErr
+			}
+			if got != s.fingerprint {
+				return fmt.Errorf("hub fingerprint mismatch")
+			}
+			return nil
+		},
+		Timeout: 5 * time.Second,
+	}
+	sshConn, chans, reqs, cErr := ssh.NewClientConn(netConn, wsURL, clientConf)
+	if cErr != nil {
+		_ = wsConn.Close()
+		t.Fatalf("operator SSH handshake: %v", cErr)
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for nc := range chans {
+			_ = nc.Reject(ssh.Prohibited, "operator opens no channels here")
+		}
+	}()
+	return sshConn
+}
+
+// TestInt_HubInventory verifies session-count and session-list over the
+// operator connection, with fingerprint verification.
+func TestInt_HubInventory(t *testing.T) {
+	s := newHeadlessHub(t)
+	injectAgent(s, "alice", "box1")
+
+	ts := httptest.NewServer(s.buildRouter())
+	defer ts.Close()
+
+	sshConn := dialOperator(t, s, ts)
+	defer func() { _ = sshConn.Close() }()
+
+	ok, reply, err := sshConn.SendRequest(conf.SSHRequestOperatorSessionCount, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("session-count failed: ok=%v err=%v", ok, err)
+	}
+	var count types.OperatorSessionCount
+	if uErr := json.Unmarshal(reply, &count); uErr != nil {
+		t.Fatalf("decode count: %v", uErr)
+	}
+	if count.Count != 1 {
+		t.Fatalf("expected count 1, got %d", count.Count)
+	}
+
+	ok, reply, err = sshConn.SendRequest(conf.SSHRequestOperatorSessionList, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("session-list failed: ok=%v err=%v", ok, err)
+	}
+	var list types.OperatorSessionList
+	if uErr := json.Unmarshal(reply, &list); uErr != nil {
+		t.Fatalf("decode list: %v", uErr)
+	}
+	if len(list.Sessions) != 1 || list.Sessions[0].Hostname != "box1" || list.Sessions[0].User != "alice" {
+		t.Fatalf("unexpected session list: %+v", list.Sessions)
+	}
+}
+
+// TestInt_OperatorEndpointHeadlessOnly verifies the operator endpoint is not
+// registered when the server is not headless.
+func TestInt_OperatorEndpointHeadlessOnly(t *testing.T) {
+	s := newHeadlessHub(t)
+	s.headless = false
+
+	ts := httptest.NewServer(s.buildRouter())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + listener.OperatorWsPath)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for operator path when not headless, got %d", resp.StatusCode)
+	}
+}
+
+// fakeNewChannel is a minimal ssh.NewChannel for testing RelayForwardedChannel's
+// non-claiming paths (empty/unknown origin), which must not accept or reject.
+type fakeNewChannel struct{ extra []byte }
+
+func (f *fakeNewChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) {
+	return nil, nil, fmt.Errorf("accept not expected")
+}
+func (f *fakeNewChannel) Reject(ssh.RejectionReason, string) error { return nil }
+func (f *fakeNewChannel) ChannelType() string                      { return conf.SSHChannelForwardedTCPIP }
+func (f *fakeNewChannel) ExtraData() []byte                        { return f.extra }
+
+// TestRelayForwardedChannel_FallsThrough verifies the hub does not claim a
+// forwarded channel that has no origin or an unknown origin, so plain local
+// reverse forwarding is unaffected.
+func TestRelayForwardedChannel_FallsThrough(t *testing.T) {
+	s := &server{Logger: slog.NewLogger("relay-fwd-test")}
+
+	// No origin: must not claim.
+	noOrigin, _ := json.Marshal(types.CustomTcpIpChannelMsg{
+		TcpIpChannelMsg: &types.TcpIpChannelMsg{DstHost: "127.0.0.1", DstPort: 3000},
+	})
+	if s.RelayForwardedChannel(&fakeNewChannel{extra: noOrigin}) {
+		t.Error("expected false for a forwarded channel with no origin")
+	}
+
+	// Unknown origin: must not claim.
+	unknown, _ := json.Marshal(types.CustomTcpIpChannelMsg{
+		TcpIpChannelMsg: &types.TcpIpChannelMsg{DstHost: "127.0.0.1", DstPort: 3000},
+		Origin:          "rf-does-not-exist",
+	})
+	if s.RelayForwardedChannel(&fakeNewChannel{extra: unknown}) {
+		t.Error("expected false for a forwarded channel with an unknown origin")
+	}
+}

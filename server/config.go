@@ -46,7 +46,7 @@ type Config struct {
 	CallerLog    bool
 	Headless     bool
 	HttpConsole  bool
-	Registry     bool   // Enables the persisted host registry (coordinator mode)
+	Registry     bool   // Enables the persisted host registry (hub mode)
 	RegistryPath string // Path for reading and/or storing the host registry
 }
 
@@ -114,6 +114,9 @@ func RunServer(cfg *Config) {
 		s.Warnf("This System does not support PTY, headless mode is enforced")
 		cfg.Headless = true
 	}
+	// A hub is a headless server; the operator admin endpoint is only
+	// exposed in headless mode.
+	s.headless = cfg.Headless
 
 	// Set template path for HTML pages
 	if cfg.TemplatePath != "" {

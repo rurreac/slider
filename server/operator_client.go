@@ -1,0 +1,218 @@
+package server
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sort"
+	"sync"
+
+	"slider/pkg/conf"
+	"slider/pkg/listener"
+	"slider/pkg/sconn"
+	"slider/pkg/scrypt"
+	"slider/pkg/types"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// hubHandle derives a short, stable identifier for a hub from
+// its URL, mirroring the registry's per-host hash (sha256 truncated to 12 hex).
+func hubHandle(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// hubConn is the operator's administration connection to a hub.
+// The operator is the SSH client; the hub is the SSH server.
+type hubConn struct {
+	handle      string
+	rawURL      string
+	fingerprint string
+	sshConn     ssh.Conn
+	closeFn     func()
+	closeOnce   sync.Once
+}
+
+// dialHub opens an operator connection to a hub's admin endpoint,
+// verifying the hub's SSH host key against the expected fingerprint. The
+// admin endpoint is a plain WebSocket upgrade (no slider proto negotiation).
+func dialHub(rawURL, fingerprint string) (*hubConn, error) {
+	u, err := listener.ResolveURL(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid hub URL: %w", err)
+	}
+	wsURL, err := listener.FormatToWS(u)
+	if err != nil {
+		return nil, err
+	}
+	wsURL.Path = listener.OperatorWsPath
+
+	if fingerprint == "" {
+		return nil, fmt.Errorf("a hub fingerprint is required (see the hub startup logs)")
+	}
+
+	dialer := *listener.DefaultWebSocketDialer
+	if wsURL.Scheme == "wss" {
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	wsConn, _, dErr := dialer.Dial(wsURL.String(), nil)
+	if dErr != nil {
+		return nil, fmt.Errorf("failed to connect to hub: %w", dErr)
+	}
+
+	netConn := sconn.WsConnToNetConn(wsConn)
+	clientConf := &ssh.ClientConfig{
+		User:            "operator",
+		HostKeyCallback: fingerprintHostKeyCallback(fingerprint),
+		Timeout:         conf.Timeout,
+	}
+	sshConn, chans, reqs, cErr := ssh.NewClientConn(netConn, wsURL.String(), clientConf)
+	if cErr != nil {
+		_ = wsConn.Close()
+		return nil, fmt.Errorf("hub handshake failed: %w", cErr)
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for nc := range chans {
+			if nc.ChannelType() == conf.SSHChannelOperatorForwarded {
+				go handleOperatorForwardedChannel(nc)
+				continue
+			}
+			_ = nc.Reject(ssh.Prohibited, "operator does not accept hub-initiated channels")
+		}
+	}()
+
+	return &hubConn{
+		handle:      hubHandle(u.String()),
+		rawURL:      u.String(),
+		fingerprint: fingerprint,
+		sshConn:     sshConn,
+		closeFn: func() {
+			_ = sshConn.Close()
+			_ = wsConn.Close()
+		},
+	}, nil
+}
+
+// fingerprintHostKeyCallback accepts only a hub whose host key matches
+// the expected fingerprint.
+func fingerprintHostKeyCallback(expected string) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		got, gErr := scrypt.GenerateFingerprint(key)
+		if gErr != nil {
+			return fmt.Errorf("failed to fingerprint hub key: %w", gErr)
+		}
+		if got != expected {
+			return fmt.Errorf("hub fingerprint mismatch: expected %s, got %s", expected, got)
+		}
+		return nil
+	}
+}
+
+// sessionCount asks the hub how many sessions it currently holds.
+func (c *hubConn) sessionCount() (int, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorSessionCount, true, nil)
+	if err != nil || !ok {
+		return 0, fmt.Errorf("session-count request failed (ok=%v): %v", ok, err)
+	}
+	var count types.OperatorSessionCount
+	if uErr := json.Unmarshal(reply, &count); uErr != nil {
+		return 0, fmt.Errorf("failed to decode session count: %w", uErr)
+	}
+	return count.Count, nil
+}
+
+// listSessions pulls the hub's current session inventory.
+func (c *hubConn) listSessions() ([]types.OperatorSessionInfo, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorSessionList, true, nil)
+	if err != nil || !ok {
+		return nil, fmt.Errorf("session-list request failed (ok=%v): %v", ok, err)
+	}
+	var list types.OperatorSessionList
+	if uErr := json.Unmarshal(reply, &list); uErr != nil {
+		return nil, fmt.Errorf("failed to decode session list: %w", uErr)
+	}
+	return list.Sessions, nil
+}
+
+func (c *hubConn) close() {
+	c.closeOnce.Do(func() {
+		if c.closeFn != nil {
+			c.closeFn()
+		}
+	})
+}
+
+// addHub stores (or replaces) an attached hub by handle and monitors its connection.
+func (s *server) addHub(c *hubConn) {
+	s.operatorConnsMutex.Lock()
+	defer s.operatorConnsMutex.Unlock()
+	if s.operatorConns == nil {
+		s.operatorConns = make(map[string]*hubConn)
+	}
+	if existing, ok := s.operatorConns[c.handle]; ok {
+		existing.close()
+	}
+	s.operatorConns[c.handle] = c
+	go func() {
+		if c.sshConn != nil {
+			_ = c.sshConn.Wait()
+		}
+		s.removeHubConn(c)
+	}()
+}
+
+// getHub returns an attached hub by handle.
+func (s *server) getHub(handle string) (*hubConn, bool) {
+	s.operatorConnsMutex.Lock()
+	defer s.operatorConnsMutex.Unlock()
+	c, ok := s.operatorConns[handle]
+	return c, ok
+}
+
+// removeHubConn closes and removes a specific attached hub connection.
+func (s *server) removeHubConn(c *hubConn) bool {
+	if c == nil {
+		return false
+	}
+	s.operatorConnsMutex.Lock()
+	defer s.operatorConnsMutex.Unlock()
+	current, ok := s.operatorConns[c.handle]
+	if !ok || current != c {
+		return false
+	}
+	s.dropHubRelaySessions(c.handle)
+	c.close()
+	delete(s.operatorConns, c.handle)
+	return true
+}
+
+// removeHub closes and removes an attached hub by handle.
+func (s *server) removeHub(handle string) bool {
+	s.operatorConnsMutex.Lock()
+	defer s.operatorConnsMutex.Unlock()
+	c, ok := s.operatorConns[handle]
+	if !ok {
+		return false
+	}
+	s.dropHubRelaySessions(handle)
+	c.close()
+	delete(s.operatorConns, handle)
+	return true
+}
+
+// listHubs returns attached hubs sorted by handle.
+func (s *server) listHubs() []*hubConn {
+	s.operatorConnsMutex.Lock()
+	defer s.operatorConnsMutex.Unlock()
+	out := make([]*hubConn, 0, len(s.operatorConns))
+	for _, c := range s.operatorConns {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].handle < out[j].handle })
+	return out
+}

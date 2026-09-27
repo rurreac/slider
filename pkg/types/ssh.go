@@ -45,6 +45,10 @@ type CustomTcpIpChannelMsg struct {
 	IsSshConn bool
 	*TcpIpChannelMsg
 	Channel ssh.Channel
+	// Origin routes a hub-relayed reverse forward back to the operator that set
+	// it up. Empty means a direct (local) forward, handled in place. The agent
+	// echoes whatever Origin the forward was created with.
+	Origin string `json:"origin,omitempty"`
 }
 
 type CustomTcpIpFwdRequest struct {
@@ -54,6 +58,10 @@ type CustomTcpIpFwdRequest struct {
 	// Forward destination fields (used by Slider console forwards, not SSH forwards)
 	FwdHost string `json:"fwd_host,omitempty"`
 	FwdPort uint32 `json:"fwd_port,omitempty"`
+	// Origin is the hub-assigned routing token for a reverse forward set up by an
+	// operator through a hub. Empty for direct forwards. The agent stores it and
+	// echoes it on the forwarded-tcpip channel it opens back.
+	Origin string `json:"origin,omitempty"`
 }
 
 // TermDimensions is the custom structure of a message

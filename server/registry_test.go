@@ -106,7 +106,7 @@ func TestHostRegistry_SurvivesRestart(t *testing.T) {
 	wantID := first.list()[0].HostID
 	wantFirstSeen := first.list()[0].FirstSeen
 
-	// Simulate a coordinator restart: a brand-new registry loading the same file.
+	// Simulate a hub restart: a brand-new registry loading the same file.
 	second := newHostRegistry(path, slog.NewLogger("test"))
 	if err := second.load(); err != nil {
 		t.Fatalf("load failed: %v", err)

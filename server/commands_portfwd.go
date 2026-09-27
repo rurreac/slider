@@ -41,6 +41,7 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 	pReverse := portFwdFlags.BoolP("reverse", "R", false, "Reverse format: <[allowed_remote_addr]:remote_port:[forward_addr]:forward_port>")
 	pRemove := portFwdFlags.BoolP("remove", "r", false, "Remove Port Forwarding from port passed as argument (requires L or R)")
 	pUDP := portFwdFlags.BoolP("udp", "u", false, "UDP Port Forwarding")
+	pHub := portFwdFlags.StringP("hub", "H", "", "Target a hub handle (with --session)")
 
 	portFwdFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", portFwdDesc)
@@ -59,6 +60,9 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 	// Validate mutual exclusion
 	if portFwdFlags.Changed("local") && portFwdFlags.Changed("reverse") {
 		return fmt.Errorf("flags --local and --reverse cannot be used together")
+	}
+	if portFwdFlags.Changed("hub") && !portFwdFlags.Changed("session") {
+		return fmt.Errorf("--hub requires --session")
 	}
 
 	// Validate flag requires args
@@ -88,21 +92,6 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 		}
 	}
 
-	// Resolve Unified Sessions
-	unifiedMap := svr.ResolveUnifiedSessions()
-	var uSess UnifiedSession
-
-	if *pSession > 0 {
-		if val, ok := unifiedMap[int64(*pSession)]; ok {
-			if strings.HasPrefix(val.Role, "operator") {
-				return fmt.Errorf("portfwd command not allowed against operator roles")
-			}
-			uSess = val
-		} else {
-			return fmt.Errorf("unknown session ID %d", *pSession)
-		}
-	}
-
 	if portFwdFlags.NArg() == 0 {
 		// List of the Port Forwarding
 		tw := new(tabwriter.Writer)
@@ -124,14 +113,17 @@ func (c *PortFwdCommand) Run(ctx *ExecutionContext, args []string) error {
 	if *pSession <= 0 {
 		return fmt.Errorf("invalid session ID")
 	}
-	bidirSession, err := svr.GetSession(int(uSess.ActualID))
+	bidirSession, err := svr.resolveSessionByHub(*pHub, int64(*pSession))
 	if err != nil {
-		return fmt.Errorf("local session %d not found", uSess.ActualID)
+		return err
+	}
+	if bidirSession.GetPeerRole().IsOperator() {
+		return fmt.Errorf("portfwd command not allowed against operator roles")
 	}
 
 	fwdInstance := bidirSession.GetSSHInstance()
 	if fwdInstance == nil {
-		return fmt.Errorf("ssh instance not found for session %d", uSess.ActualID)
+		return fmt.Errorf("ssh instance not found for session %d", *pSession)
 	}
 
 	if *pLocal {

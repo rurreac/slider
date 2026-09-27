@@ -32,6 +32,11 @@ type BidirectionalSession struct {
 	sshServerConn *ssh.ServerConn   // When acting as SSH server
 	sshConfig     *ssh.ServerConfig // Server configuration (Acceptor roles only)
 
+	// relayOpener, when set, overrides the SSH connection for opening channels:
+	// the session is relay-backed (control panel) and its channels are forwarded
+	// to a hub-owned agent. See channelOpener().
+	relayOpener instance.ChannelOpener
+
 	// Session State
 	localInterpreter *interpreter.Interpreter // Host system info for local process execution
 	peerBaseInfo     interpreter.BaseInfo     // Remote system info received from peer
@@ -164,6 +169,24 @@ func (s *BidirectionalSession) GetSSHConn() ssh.Conn {
 		return s.sshClient.Conn
 	}
 	return s.sshServerConn
+}
+
+// channelOpener returns the opener used to open channels toward the peer. It is
+// the single seam that makes a relay-backed (control-panel) session behave like a
+// local one: for such a session it returns the relay, which forwards each channel
+// to the hub-owned agent; otherwise it returns the real SSH connection.
+// All channel opens in this package must go through this accessor.
+func (s *BidirectionalSession) channelOpener() instance.ChannelOpener {
+	if s.relayOpener != nil {
+		return s.relayOpener
+	}
+	if s.sshClient != nil {
+		return s.sshClient.Conn
+	}
+	if s.sshServerConn != nil {
+		return s.sshServerConn
+	}
+	return nil
 }
 
 // GetSSHClient returns the SSH client (Initiator roles only)

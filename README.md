@@ -212,12 +212,15 @@ Slider# help
 
   Command   Description                                                 
   -------   -----------                                                 
+  attach    Attaches to a hub to control its sessions                   
   bg        Puts Console into background and returns to logging output  
   certs     Interacts with the Server Certificate Jar                   
   connect   Receives the address of a Client to connect to              
+  detach    Detaches from an attached hub                               
   execute   Runs a command remotely and returns the output              
   exit      Exits Console and terminates the Server                     
   help      Shows this output                                           
+  hubs      Lists attached hubs                                         
   portfwd   Creates a port forwarding tunnel to / from a client         
   sessions  Interacts with Client Sessions                              
   shell     Binds to a client Shell         
@@ -236,8 +239,10 @@ Usage: Usage: sessions [flags]
 Interacts with Client Sessions
 
   -d, --disconnect int    Disconnect Session ID
+  -H, --hub string        Target a hub handle
   -i, --interactive int   Start Interactive Slider Shell on a Session ID
   -k, --kill int          Kill Session ID
+  -l, --local             List only local sessions
 ```
 Each connection from a Slider Client creates a new Session, and when that connection is broken or terminated, the
 Session is dropped.
@@ -294,6 +299,21 @@ A note between killing a Session and disconnecting from a Session:
 runs its next keepalive check will shut down.  
 * Kill is equivalent to terminating the execution of the Client, independently if it's a regular Client or a Listener one.
 
+##### Hubs
+A headless Server (`--headless`) that tracks its Clients in a host registry (`--registry`) acts as a hub: besides
+receiving Client sessions, it accepts administration connections from other Slider consoles on its `/operator/ws` endpoint.
+
+From a console you can `attach` to a hub, `detach` from it, and list the attached ones with `hubs`:
+```
+Slider# attach -h
+Attaches to a hub to control its sessions
+Usage: attach [flags] <hub_url>
+
+  -f, --fingerprint string   Hub fingerprint (from its startup logs)
+```
+On attach you provide the hub fingerprint printed in its startup logs, which pins the hub identity. Each attached hub is
+identified by a short handle (a hash of its URL) shown by the `hubs` command.
+
 ##### Connect
 ```
 Slider# connect -h
@@ -331,6 +351,7 @@ Manages SOCKS5 servers (local and session-based)
 Usage: Usage: socks [flags]
 
   -e, --expose        Expose port to all interfaces
+  -H, --hub string    Target a hub handle (with --session)
   -k, --kill          Kill SOCKS5 server (requires -l or -s)
   -l, --local         Target local SOCKS5 server
   -p, --port int      Port number (for server creation)
@@ -400,6 +421,7 @@ Usage: Usage: shell [flags]
 
   -a, --alt-shell     Use the alternate shell
   -e, --expose        Expose port to all interfaces
+  -H, --hub string    Target a hub handle
   -i, --interactive   Interactive mode, enters shell directly. Always TLS
   -k, --kill int      Kill Shell Listener and Server on a Session ID
   -p, --port int      Use this port number as local Listener, otherwise randomly selected
@@ -499,6 +521,7 @@ Slider# portfwd -h
 Creates a port forwarding tunnel
 Usage: Usage: portfwd [flags] <[a_addr]:a_port:[b_addr]:b_port>
 
+  -H, --hub string    Target a hub handle (with --session)
   -L, --local         Local Port Forwarding <[local_addr]:local_port:[remote_addr]:remote_port>
   -r, --remove        Remove Port Forwarding from port passed as argument (requires L or R)
   -R, --reverse       Reverse format: <[allowed_remote_addr]:remote_port:[forward_addr]:forward_port>

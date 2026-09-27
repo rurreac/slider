@@ -1,10 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"text/tabwriter"
 
 	"slider/pkg/conf"
@@ -36,14 +36,12 @@ type UnifiedSession struct {
 	WorkingDir string // Current SFTP working directory (if active)
 }
 
-// ResolveUnifiedSessions aggregates local sessions into a single list with Unified IDs
+// ResolveUnifiedSessions aggregates local sessions into a map keyed by ID.
+// Hub sessions are addressed separately via the --hub flag; they
+// keep their native IDs and are not folded into this local map.
 func (s *server) ResolveUnifiedSessions() map[int64]UnifiedSession {
 	unifiedMap := make(map[int64]UnifiedSession)
-
-	// Collect and process local sessions
-	localSessions := s.GetAllSessions()
-	s.collectLocalSessions(unifiedMap, localSessions)
-
+	s.collectLocalSessions(unifiedMap, s.GetAllSessions())
 	return unifiedMap
 }
 
@@ -91,6 +89,8 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 	sInteract := sessionsFlags.IntP("interactive", "i", 0, "Start Interactive Slider Shell on a Session ID")
 	sDisconnect := sessionsFlags.IntP("disconnect", "d", 0, "Disconnect Session ID")
 	sKill := sessionsFlags.IntP("kill", "k", 0, "Kill Session ID")
+	sHub := sessionsFlags.StringP("hub", "H", "", "Target a hub handle")
+	sLocalOnly := sessionsFlags.BoolP("local", "l", false, "List only local sessions")
 
 	sessionsFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "Usage: %s\n\n", sessionsUsage)
@@ -110,128 +110,76 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	// Validate mutual exclusion
+	mutuallyExclusiveFlags := []string{"interactive", "disconnect", "kill"}
 	changedCount := 0
-	if sessionsFlags.Changed("interactive") {
-		changedCount++
-	}
-	if sessionsFlags.Changed("disconnect") {
-		changedCount++
-	}
-	if sessionsFlags.Changed("kill") {
-		changedCount++
+	for _, flagName := range mutuallyExclusiveFlags {
+		if sessionsFlags.Changed(flagName) {
+			changedCount++
+		}
 	}
 	if changedCount > 1 {
 		return fmt.Errorf("flags --interactive, --disconnect and --kill cannot be used together")
 	}
+	if sessionsFlags.Changed("hub") && sessionsFlags.Changed("local") {
+		return fmt.Errorf("flags --hub and --local cannot be used together")
+	}
 
-	if len(args) == 0 {
+	// No action flag (-i/-d/-k) means "list".
+	if changedCount == 0 {
 		list = true
 	}
 
 	if list {
-		// Use resolveSessions to get all local sessions with unified IDs
-		unifiedMap := svr.ResolveUnifiedSessions()
+		// Build the table into a buffer so the header is only emitted when there
+		// is at least one session to show.
+		var buf bytes.Buffer
+		tw := new(tabwriter.Writer)
+		tw.Init(&buf, 0, 4, 2, ' ', 0)
+		writeSessionsHeader(tw)
 
-		if len(unifiedMap) > 0 {
-			var keys []int
-			for k := range unifiedMap {
-				keys = append(keys, int(k))
+		var warnings []string
+		localCount, remoteCount := 0, 0
+
+		if *sHub != "" {
+			// A specific hub only.
+			n, err := svr.writeHubRows(tw, *sHub)
+			if err != nil {
+				return err
 			}
-			sort.Ints(keys)
-
-			// Build set of sessions that have children (relays)
-			// A session is a relay if other sessions have it as their OwnerID
-			hasChildren := make(map[int64]bool)
-			for _, uSess := range unifiedMap {
-				if uSess.OwnerID != 0 {
-					hasChildren[uSess.OwnerID] = true
+			remoteCount = n
+		} else {
+			localCount = svr.writeLocalRows(tw)
+			if !*sLocalOnly {
+				for _, hub := range svr.listHubs() {
+					n, cErr := svr.writeHubRows(tw, hub.handle)
+					if cErr != nil {
+						warnings = append(warnings, fmt.Sprintf("hub %s: %v", hub.handle, cErr))
+						continue
+					}
+					remoteCount += n
 				}
 			}
-
-			tw := new(tabwriter.Writer)
-			tw.Init(ui.Writer(), 0, 4, 2, ' ', 0)
-			// Added Role column
-			_, _ = fmt.Fprintf(tw, "\n\tID\tOwner\tSystem\tRole\tUser\tHost\tIO\tConnection\tSSH/SFTP\tShell/TLS\tCertID\t")
-			_, _ = fmt.Fprintf(tw, "\n\t--\t-----\t------\t----\t----\t----\t--\t----------\t--------\t---------\t------\t\n")
-
-			for _, i := range keys {
-				uSess := unifiedMap[int64(i)]
-
-				sshPort := "--"
-				shellPort := "--"
-				shellTLS := "--"
-				certID := "--"
-				inOut := "--"
-				connection := "--"
-
-				if sess, ok := svr.sessionTrack.Sessions[uSess.ActualID]; ok {
-					if sess.GetSSHInstance().IsEnabled() {
-						if port, pErr := sess.GetSSHInstance().GetEndpointPort(); pErr == nil {
-							sshPort = fmt.Sprintf("%d", port)
-						}
-					}
-					if sess.GetShellInstance().IsEnabled() {
-						if port, pErr := sess.GetShellInstance().GetEndpointPort(); pErr == nil {
-							shellPort = fmt.Sprintf("%d", port)
-						}
-						shellTLS = "off"
-						if sess.GetShellInstance().IsTLSOn() {
-							shellTLS = "on"
-						}
-					}
-					certIDVal, _ := sess.GetCertInfo()
-					if svr.authOn && certIDVal != 0 {
-						certID = fmt.Sprintf("%d", certIDVal)
-					}
-					inOut = "<-"
-					if sess.GetRole().IsConnector() {
-						inOut = "->"
-					}
-					if addr := sess.GetRemoteAddr(); addr != nil {
-						connection = addr.String()
-					}
-				}
-
-				ownerStr := "LOCAL"
-				if uSess.OwnerID != 0 {
-					ownerStr = fmt.Sprintf("%d", uSess.OwnerID)
-				}
-
-				// Truncate host if needed
-				hostname := uSess.BaseInfo.Hostname
-				if len(hostname) > 15 {
-					hostname = hostname[:15] + "..."
-				}
-
-				// Build role display
-				roleDisplay := uSess.Role
-				if hasChildren[uSess.UnifiedID] {
-					// Relay
-					roleDisplay += "·R"
-				}
-
-				_, _ = fmt.Fprintf(tw, "\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n",
-					uSess.UnifiedID,
-					ownerStr,
-					fmt.Sprintf("%s/%s", uSess.BaseInfo.Arch, uSess.BaseInfo.System),
-					roleDisplay,
-					uSess.BaseInfo.User,
-					hostname,
-					inOut,
-					connection,
-					sshPort,
-					fmt.Sprintf("%s/%s", shellPort, shellTLS),
-					certID,
-				)
-			}
-			_, _ = fmt.Fprintln(tw)
-			_ = tw.Flush()
 		}
-		ui.PrintInfo("Active sessions: %d\n", svr.sessionTrack.SessionActive)
+		_, _ = fmt.Fprintln(tw)
+		_ = tw.Flush()
+
+		for _, w := range warnings {
+			ui.PrintWarn("%s", w)
+		}
+
+		if localCount+remoteCount > 0 {
+			_, _ = ui.Writer().Write(buf.Bytes())
+		}
+
+		ui.PrintInfo("Active sessions: %d (local: %d, remote: %d)", localCount+remoteCount, localCount, remoteCount)
+
 		return nil
 	}
 
 	if *sDisconnect != 0 {
+		if *sHub != "" {
+			return fmt.Errorf("disconnect is not supported for hub sessions")
+		}
 		sess, sessErr := svr.GetSession(*sDisconnect)
 		if sessErr != nil {
 			return fmt.Errorf("unknown session ID %d", *sDisconnect)
@@ -244,6 +192,9 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	if *sKill != 0 {
+		if *sHub != "" {
+			return fmt.Errorf("kill is not supported for hub sessions")
+		}
 		sess, sessErr := svr.GetSession(*sKill)
 		if sessErr != nil {
 			return fmt.Errorf("unknown session ID %d", *sKill)
@@ -262,19 +213,12 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	if *sInteract != 0 {
-		unifiedMap := svr.ResolveUnifiedSessions()
-		uSess, ok := unifiedMap[int64(*sInteract)]
-		if !ok {
-			return fmt.Errorf("session %d not found", *sInteract)
-		}
-
-		if strings.HasPrefix(uSess.Role, "operator") {
-			return fmt.Errorf("interactive session not allowed against operator roles")
-		}
-
-		sess, sessErr := svr.GetSession(int(uSess.ActualID))
+		sess, sessErr := svr.resolveSessionByHub(*sHub, int64(*sInteract))
 		if sessErr != nil {
-			return fmt.Errorf("session %d not found", uSess.ActualID)
+			return sessErr
+		}
+		if sess.GetPeerRole().IsOperator() {
+			return fmt.Errorf("interactive session not allowed against operator roles")
 		}
 
 		sftpCli, sErr := sess.NewSftpClient()
@@ -288,11 +232,10 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 			return fmt.Errorf("UI is not a Console")
 		}
 
-		// Use LatestDir from the unified session for directory persistence
 		opt := SftpConsoleOptions{
 			Session:    sess,
 			SftpClient: sftpCli,
-			LatestDir:  uSess.WorkingDir,
+			LatestDir:  sess.GetSftpWorkingDir(),
 			RemoteInfo: sess.GetPeerInfo(),
 		}
 		svr.newSftpConsoleWithInterpreter(console, opt)
@@ -300,4 +243,94 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	return nil
+}
+
+// writeSessionsHeader writes the single session table header. Local and
+// hub rows share it; the Hub column is "--" for local sessions
+// and the hub handle for remote ones.
+func writeSessionsHeader(tw *tabwriter.Writer) {
+	_, _ = fmt.Fprintf(tw, "\n\tID\tHub\tOwner\tSystem\tRole\tUser\tHost\tIO\tConnection\tSSH/SFTP\tShell/TLS\tCertID\t\n")
+	_, _ = fmt.Fprintf(tw, "\t--\t-----------\t-----\t------\t----\t----\t----\t--\t----------\t--------\t---------\t------\t\n")
+}
+
+// truncateHost shortens long host strings for table display.
+func truncateHost(h string) string {
+	if len(h) > 15 {
+		return h[:15] + "..."
+	}
+	return h
+}
+
+// writeLocalRows writes the local session rows into a shared table and returns
+// the number written. The Hub column is "--" for local sessions.
+func (s *server) writeLocalRows(tw *tabwriter.Writer) int {
+	unifiedMap := s.ResolveUnifiedSessions()
+
+	keys := make([]int, 0, len(unifiedMap))
+	for k := range unifiedMap {
+		keys = append(keys, int(k))
+	}
+	sort.Ints(keys)
+
+	hasChildren := make(map[int64]bool)
+	for _, u := range unifiedMap {
+		if u.OwnerID != 0 {
+			hasChildren[u.OwnerID] = true
+		}
+	}
+
+	for _, i := range keys {
+		uSess := unifiedMap[int64(i)]
+		sshPort, shellPort, shellTLS, certID := "--", "--", "--", "--"
+		inOut, connection := "--", "--"
+		if sess, ok := s.sessionTrack.Sessions[uSess.ActualID]; ok {
+			if sess.GetSSHInstance().IsEnabled() {
+				if port, pErr := sess.GetSSHInstance().GetEndpointPort(); pErr == nil {
+					sshPort = fmt.Sprintf("%d", port)
+				}
+			}
+			if sess.GetShellInstance().IsEnabled() {
+				if port, pErr := sess.GetShellInstance().GetEndpointPort(); pErr == nil {
+					shellPort = fmt.Sprintf("%d", port)
+				}
+				shellTLS = "off"
+				if sess.GetShellInstance().IsTLSOn() {
+					shellTLS = "on"
+				}
+			}
+			if certIDVal, _ := sess.GetCertInfo(); s.authOn && certIDVal != 0 {
+				certID = fmt.Sprintf("%d", certIDVal)
+			}
+			inOut = "<-"
+			if sess.GetRole().IsConnector() {
+				inOut = "->"
+			}
+			if addr := sess.GetRemoteAddr(); addr != nil {
+				connection = addr.String()
+			}
+		}
+		ownerStr := "LOCAL"
+		if uSess.OwnerID != 0 {
+			ownerStr = fmt.Sprintf("%d", uSess.OwnerID)
+		}
+		role := uSess.Role
+		if hasChildren[uSess.UnifiedID] {
+			role += "·R"
+		}
+		_, _ = fmt.Fprintf(tw, "\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n",
+			uSess.UnifiedID,
+			"--", // Hub: local
+			ownerStr,
+			fmt.Sprintf("%s/%s", uSess.BaseInfo.Arch, uSess.BaseInfo.System),
+			role,
+			uSess.BaseInfo.User,
+			truncateHost(uSess.BaseInfo.Hostname),
+			inOut,
+			connection,
+			sshPort,
+			fmt.Sprintf("%s/%s", shellPort, shellTLS),
+			certID,
+		)
+	}
+	return len(unifiedMap)
 }

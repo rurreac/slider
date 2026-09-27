@@ -67,6 +67,19 @@ func (s *server) buildRouter() http.Handler {
 		})
 	}
 
+	// Operator (administration) endpoint: only exposed when the server is a
+	// hub (headless mode). Operators reach it on a dedicated URL.
+	if s.headless {
+		mux.HandleFunc(listener.OperatorWsPath, func(w http.ResponseWriter, r *http.Request) {
+			if strings.ToLower(r.Header.Get("Upgrade")) == "websocket" {
+				s.handleOperatorWebSocket(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("This endpoint requires a WebSocket connection."))
+		})
+	}
+
 	// Set accepted operations
 	acceptedOps := []string{conf.OperationAgent}
 

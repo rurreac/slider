@@ -97,6 +97,9 @@ func (s *server) initRegistry() {
 	s.commandRegistry.Register(&ConnectCommand{})
 	s.commandRegistry.Register(&ShellCommand{})
 	s.commandRegistry.Register(&PortFwdCommand{})
+	s.commandRegistry.Register(&AttachCommand{})
+	s.commandRegistry.Register(&DetachCommand{})
+	s.commandRegistry.Register(&HubsCommand{})
 	if s.authOn {
 		s.commandRegistry.Register(&CertsCommand{})
 	}

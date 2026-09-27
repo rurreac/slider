@@ -292,6 +292,9 @@ func (s *BidirectionalSession) handleTcpIpForward(req *ssh.Request) {
 					SrcHost: srcAddr.IP.String(),
 					SrcPort: uint32(srcAddr.Port),
 				},
+				// Echo the origin so a hub can route this back to the operator
+				// that set the forward up (empty for direct forwards).
+				Origin: tcpIpForward.Origin,
 			}
 			customMsgBytes, mErr := json.Marshal(payload)
 			if mErr != nil {
@@ -303,7 +306,7 @@ func (s *BidirectionalSession) handleTcpIpForward(req *ssh.Request) {
 			}
 
 			// Start a "forwarded-tcpip" channel, circling back to the remote
-			channel, reqs, oErr := s.GetSSHConn().OpenChannel("forwarded-tcpip", customMsgBytes)
+			channel, reqs, oErr := s.channelOpener().OpenChannel("forwarded-tcpip", customMsgBytes)
 			if oErr != nil {
 				s.logger.DebugWith("Failed to open forwarded-tcpip channel",
 					slog.F("session_id", s.sessionID),
@@ -560,6 +563,8 @@ func (s *BidirectionalSession) handleSliderUDPForwardRequest(req *ssh.Request) {
 					SrcHost: addr.IP.String(),
 					SrcPort: uint32(addr.Port),
 				},
+				// Echo the origin for hub routing (empty for direct forwards).
+				Origin: udpForward.Origin,
 			}
 
 			customMsgBytes, mErr := json.Marshal(payload)
@@ -567,7 +572,7 @@ func (s *BidirectionalSession) handleSliderUDPForwardRequest(req *ssh.Request) {
 				continue
 			}
 
-			channel, reqs, oErr := s.GetSSHConn().OpenChannel(conf.SSHChannelForwardedUDP, customMsgBytes)
+			channel, reqs, oErr := s.channelOpener().OpenChannel(conf.SSHChannelForwardedUDP, customMsgBytes)
 			if oErr != nil {
 				s.logger.DebugWith("Failed to open forwarded-udp channel",
 					slog.F("err", oErr))

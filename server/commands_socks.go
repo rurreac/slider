@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slider/pkg/conf"
 	"slider/pkg/instance/socks"
-	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -38,6 +37,7 @@ func (c *SocksCommand) Run(ctx *ExecutionContext, args []string) error {
 	sKill := socksFlags.BoolP("kill", "k", false, "Kill SOCKS5 server (requires -l or -s)")
 	sExpose := socksFlags.BoolP("expose", "e", false, "Expose port to all interfaces")
 	sLocal := socksFlags.BoolP("local", "l", false, "Target local SOCKS5 server")
+	sHub := socksFlags.StringP("hub", "H", "", "Target a hub handle (with --session)")
 
 	socksFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", socksDesc)
@@ -80,6 +80,9 @@ func (c *SocksCommand) Run(ctx *ExecutionContext, args []string) error {
 	if socksFlags.Changed("session") && socksFlags.Changed("local") {
 		return fmt.Errorf("flags --session and --local cannot be used together")
 	}
+	if socksFlags.Changed("hub") && !socksFlags.Changed("session") {
+		return fmt.Errorf("--hub requires --session")
+	}
 
 	// Kill operations
 	if *sKill {
@@ -87,7 +90,7 @@ func (c *SocksCommand) Run(ctx *ExecutionContext, args []string) error {
 			return killLocalSocksServer(svr, ui)
 		}
 		if *sSession > 0 {
-			return killSessionSocksServer(svr, ui, *sSession)
+			return killSessionSocksServer(svr, ui, *sHub, *sSession)
 		}
 	}
 
@@ -98,7 +101,7 @@ func (c *SocksCommand) Run(ctx *ExecutionContext, args []string) error {
 
 	// Session-based SOCKS server (existing logic)
 	if *sSession > 0 {
-		return createSessionSocksServer(svr, ui, *sSession, *sPort, *sExpose)
+		return createSessionSocksServer(svr, ui, *sHub, *sSession, *sPort, *sExpose)
 	}
 
 	return fmt.Errorf("one of the flags --session, --local, or --kill must be set")
@@ -218,21 +221,13 @@ func createLocalSocksServer(svr *server, ui UserInterface, port int, expose bool
 }
 
 // killSessionSocksServer kills a SOCKS server for a specific session
-func killSessionSocksServer(svr *server, ui UserInterface, sessionID int) error {
-	// Resolve Unified Sessions
-	unifiedMap := svr.ResolveUnifiedSessions()
-	val, ok := unifiedMap[int64(sessionID)]
-	if !ok {
-		return fmt.Errorf("unknown session ID %d", sessionID)
-	}
-	if strings.HasPrefix(val.Role, "operator") {
-		return fmt.Errorf("socks command not allowed against operator roles")
-	}
-	uSess := val
-
-	session, err := svr.GetSession(int(uSess.ActualID))
+func killSessionSocksServer(svr *server, ui UserInterface, hub string, sessionID int) error {
+	session, err := svr.resolveSessionByHub(hub, int64(sessionID))
 	if err != nil {
-		return fmt.Errorf("local session %d not found", uSess.ActualID)
+		return err
+	}
+	if session.GetPeerRole().IsOperator() {
+		return fmt.Errorf("socks command not allowed against operator roles")
 	}
 
 	if !session.GetSocksInstance().IsEnabled() {
@@ -248,21 +243,13 @@ func killSessionSocksServer(svr *server, ui UserInterface, sessionID int) error 
 }
 
 // createSessionSocksServer creates a SOCKS server for a specific session
-func createSessionSocksServer(svr *server, ui UserInterface, sessionID int, port int, expose bool) error {
-	// Resolve Unified Sessions
-	unifiedMap := svr.ResolveUnifiedSessions()
-	val, ok := unifiedMap[int64(sessionID)]
-	if !ok {
-		return fmt.Errorf("unknown session ID %d", sessionID)
-	}
-	if strings.HasPrefix(val.Role, "operator") {
-		return fmt.Errorf("socks command not allowed against operator roles")
-	}
-	uSess := val
-
-	session, err := svr.GetSession(int(uSess.ActualID))
+func createSessionSocksServer(svr *server, ui UserInterface, hub string, sessionID int, port int, expose bool) error {
+	session, err := svr.resolveSessionByHub(hub, int64(sessionID))
 	if err != nil {
-		return fmt.Errorf("local session %d not found", uSess.ActualID)
+		return err
+	}
+	if session.GetPeerRole().IsOperator() {
+		return fmt.Errorf("socks command not allowed against operator roles")
 	}
 
 	if session.GetSocksInstance().IsEnabled() {

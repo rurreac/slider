@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +56,7 @@ func (c *ShellCommand) Run(ctx *ExecutionContext, args []string) error {
 	sTls := shellFlags.BoolP("tls", "t", false, "Enable TLS for the Shell")
 	sExpose := shellFlags.BoolP("expose", "e", false, "Expose port to all interfaces")
 	sAltShell := shellFlags.BoolP("alt-shell", "a", false, "Use the alternate shell")
+	sHub := shellFlags.StringP("hub", "H", "", "Target a hub handle")
 
 	shellFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", shellDesc)
@@ -106,22 +106,13 @@ func (c *ShellCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	sessionID := *sSession + *sKill
-	// Resolve session ID for Unified Remote support
-	unifiedMap := svr.ResolveUnifiedSessions()
-	uSess, ok := unifiedMap[int64(sessionID)]
-	if !ok {
-		return fmt.Errorf("session %d not found", sessionID)
-	}
-
-	if strings.HasPrefix(uSess.Role, "operator") {
-		return fmt.Errorf("shell command not allowed against operator roles")
-	}
-
-	// Map UnifiedID back to ActualID for local lookup
-	sessionID = int(uSess.ActualID)
-	sess, err := svr.GetSession(sessionID)
+	// Resolve the target: local session, or a hub session via --hub.
+	sess, err := svr.resolveSessionByHub(*sHub, int64(sessionID))
 	if err != nil {
-		return fmt.Errorf("unknown session ID %d", sessionID)
+		return err
+	}
+	if sess.GetPeerRole().IsOperator() {
+		return fmt.Errorf("shell command not allowed against operator roles")
 	}
 
 	if *sKill > 0 {
@@ -220,7 +211,7 @@ func (c *ShellCommand) Run(ctx *ExecutionContext, args []string) error {
 						port:                 port,
 						tlsConfig:            tlsConfig,
 						ui:                   ui,
-						targetSystem:         uSess.BaseInfo.System,
+						targetSystem:         sess.GetPeerInfo().System,
 					}
 					ui.PrintInfo("Connecting to Shell...")
 					if intErr := interactiveConf.Run(); intErr != nil {

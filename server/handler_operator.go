@@ -1,0 +1,372 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"sync"
+	"sync/atomic"
+
+	"slider/pkg/conf"
+	"slider/pkg/listener"
+	"slider/pkg/sconn"
+	"slider/pkg/slog"
+	"slider/pkg/types"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// handleOperatorWebSocket serves an operator (administration) connection to the
+// hub. Registered only in headless (hub) mode.
+//
+// The hub is the SSH server; the operator is the SSH client and verifies
+// the hub by its fingerprint. The hub does not yet require an
+// operator credential (bootstrap). The operator connection is a control link, not
+// a tracked session.
+func (s *server) handleOperatorWebSocket(w http.ResponseWriter, r *http.Request) {
+	upgrader := listener.DefaultWebSocketUpgrader
+	wsConn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		s.ErrorWith("Failed to upgrade operator connection",
+			slog.F("host", r.Host), slog.F("err", err))
+		return
+	}
+	defer func() { _ = wsConn.Close() }()
+
+	remoteAddr := wsConn.RemoteAddr().String()
+	s.DebugWith("Operator connection established", slog.F("remote_addr", remoteAddr))
+
+	netConn := sconn.WsConnToNetConn(wsConn)
+
+	// Operator auth is hub-fingerprint-only for now: the operator pins the
+	// hub host key; the hub requires no operator client auth.
+	opConf := *s.sshConf
+	opConf.NoClientAuth = true
+	opConf.PublicKeyCallback = nil
+
+	sshServerConn, newChan, reqChan, nErr := ssh.NewServerConn(netConn, &opConf)
+	if nErr != nil {
+		s.DErrorWith("Operator SSH handshake failed",
+			slog.F("remote_addr", remoteAddr), slog.F("err", nErr))
+		return
+	}
+	defer func() { _ = sshServerConn.Close() }()
+
+	s.registerInboundOperator(sshServerConn, func() {
+		_ = wsConn.Close()
+	})
+	defer s.unregisterInboundOperator(sshServerConn)
+
+	s.InfoWith("Operator connected", slog.F("remote_addr", remoteAddr))
+
+	go s.handleOperatorChannels(newChan, remoteAddr)
+	s.operatorRequestLoop(reqChan, sshServerConn, remoteAddr)
+
+	s.DebugWith("Operator disconnected", slog.F("remote_addr", remoteAddr))
+}
+
+// operatorRequestLoop answers operator global requests until the connection
+// closes.
+func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, remoteAddr string) {
+	for req := range reqs {
+		switch req.Type {
+		case conf.SSHRequestOperatorSessionCount:
+			s.replyJSON(req, types.OperatorSessionCount{Count: len(s.buildOperatorSessionList())}, remoteAddr)
+		case conf.SSHRequestOperatorSessionList:
+			s.replyJSON(req, types.OperatorSessionList{Sessions: s.buildOperatorSessionList()}, remoteAddr)
+		case conf.SSHRequestOperatorRelayRequest:
+			s.handleOperatorRelayRequest(req, opConn, remoteAddr)
+		case conf.SSHRequestKeepAlive:
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		default:
+			s.DebugWith("Ignoring unsupported operator request",
+				slog.F("type", req.Type), slog.F("remote_addr", remoteAddr))
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+// replyJSON marshals v and replies to the request.
+func (s *server) replyJSON(req *ssh.Request, v any, remoteAddr string) {
+	payload, mErr := json.Marshal(v)
+	if mErr != nil {
+		s.ErrorWith("Failed to marshal operator reply",
+			slog.F("remote_addr", remoteAddr), slog.F("type", req.Type), slog.F("err", mErr))
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	if req.WantReply {
+		_ = req.Reply(true, payload)
+	}
+}
+
+// buildOperatorSessionList returns a read-only snapshot of the hub's
+// agent sessions, sorted by ID.
+func (s *server) buildOperatorSessionList() []types.OperatorSessionInfo {
+	sessions := s.GetAllSessions()
+	list := make([]types.OperatorSessionInfo, 0, len(sessions))
+	for _, sess := range sessions {
+		if sess.GetPeerRole().IsOperator() {
+			continue // never expose operator links (defensive; they aren't tracked)
+		}
+		info := sess.GetPeerInfo()
+		item := types.OperatorSessionInfo{
+			ID:       sess.GetID(),
+			Role:     sess.GetPeerRole().String(),
+			Hostname: info.Hostname,
+			User:     info.User,
+			System:   info.System,
+			Arch:     info.Arch,
+			Active:   sess.IsActive(),
+			PtyOn:    sess.IsPtyOn(),
+		}
+		if addr := sess.GetRemoteAddr(); addr != nil {
+			item.RemoteAddr = addr.String()
+		}
+		list = append(list, item)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	return list
+}
+
+// handleOperatorRelayRequest forwards a connection-level request to a target
+// agent and returns the reply. For reverse-forward setup it stamps an origin
+// token so the returning forwarded channel can be routed back to this operator.
+func (s *server) handleOperatorRelayRequest(req *ssh.Request, opConn ssh.Conn, remoteAddr string) {
+	var msg types.OperatorRelayRequestMsg
+	if uErr := json.Unmarshal(req.Payload, &msg); uErr != nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+
+	sess, err := s.GetSession(int(msg.TargetID))
+	if err != nil {
+		s.DebugWith("Operator relay request for unknown session",
+			slog.F("target", msg.TargetID), slog.F("remote_addr", remoteAddr))
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	agentConn := sess.GetSSHConn()
+	if agentConn == nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+
+	payload := msg.Payload
+	if msg.ReqType == conf.SSHRequestTcpIpForward || msg.ReqType == conf.SSHRequestSliderUDPForward {
+		if np, ok := s.registerReverseForward(opConn, msg.TargetID, msg.Payload); ok {
+			payload = np
+		}
+	}
+
+	ok, reply, sErr := agentConn.SendRequest(msg.ReqType, req.WantReply, payload)
+	if sErr != nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	if req.WantReply {
+		_ = req.Reply(ok, reply)
+	}
+}
+
+// registerReverseForward injects an origin token into a reverse-forward request
+// payload and records the owning operator connection, so the agent's forwarded
+// channel can be routed back to it. Returns the rewritten payload.
+func (s *server) registerReverseForward(opConn ssh.Conn, targetID int64, payload []byte) ([]byte, bool) {
+	var fwd types.CustomTcpIpFwdRequest
+	if uErr := json.Unmarshal(payload, &fwd); uErr != nil {
+		return nil, false
+	}
+	token := fmt.Sprintf("rf-%d", atomic.AddInt64(&s.reverseFwdSeq, 1))
+	fwd.Origin = token
+	np, mErr := json.Marshal(fwd)
+	if mErr != nil {
+		return nil, false
+	}
+	s.operatorFwdsMutex.Lock()
+	if s.operatorFwds == nil {
+		s.operatorFwds = make(map[string]*operatorFwd)
+	}
+	s.operatorFwds[token] = &operatorFwd{opConn: opConn, targetID: targetID}
+	s.operatorFwdsMutex.Unlock()
+	return np, true
+}
+
+// RelayForwardedChannel relays an agent-initiated forwarded channel (reverse
+// forward) back to the operator that owns it, identified by the Origin token the
+// agent echoed. It returns true when it claims the channel; false leaves it for
+// local handling (e.g. a direct, non-operator forward). Implements the session's
+// forwardedRelayer hook.
+func (s *server) RelayForwardedChannel(nc ssh.NewChannel) bool {
+	var msg types.CustomTcpIpChannelMsg
+	if uErr := json.Unmarshal(nc.ExtraData(), &msg); uErr != nil || msg.Origin == "" {
+		return false
+	}
+
+	s.operatorFwdsMutex.Lock()
+	owner, ok := s.operatorFwds[msg.Origin]
+	s.operatorFwdsMutex.Unlock()
+	if !ok {
+		return false
+	}
+
+	wrapped, mErr := json.Marshal(types.OperatorRelayRequest{
+		TargetID:    owner.targetID,
+		ChannelType: nc.ChannelType(),
+		Payload:     nc.ExtraData(),
+	})
+	if mErr != nil {
+		return false
+	}
+	opChan, opReqs, oErr := owner.opConn.OpenChannel(conf.SSHChannelOperatorForwarded, wrapped)
+	if oErr != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "operator relay unavailable")
+		return true
+	}
+	agentChan, agentReqs, aErr := nc.Accept()
+	if aErr != nil {
+		_ = opChan.Close()
+		return true
+	}
+	go proxyChannel(opChan, opReqs, agentChan, agentReqs)
+	return true
+}
+
+// handleOperatorChannels dispatches operator-opened channels until the channel
+// stream closes.
+func (s *server) handleOperatorChannels(newChan <-chan ssh.NewChannel, remoteAddr string) {
+	for nc := range newChan {
+		switch nc.ChannelType() {
+		case conf.SSHChannelOperatorRelay:
+			go s.handleOperatorRelayChannel(nc, remoteAddr)
+		default:
+			s.DebugWith("Rejecting unsupported operator channel",
+				slog.F("type", nc.ChannelType()), slog.F("remote_addr", remoteAddr))
+			_ = nc.Reject(ssh.UnknownChannelType, "unsupported operator channel")
+		}
+	}
+}
+
+// handleOperatorRelayChannel forwards one operator channel to a target agent.
+//
+// It reads the wrapped {target, channel type, payload}, opens that exact channel
+// on the agent's connection, and relays data and channel requests both ways.
+// Generic: shell, sftp, socks and local forwarding all ride this one handler.
+func (s *server) handleOperatorRelayChannel(nc ssh.NewChannel, remoteAddr string) {
+	var req types.OperatorRelayRequest
+	if uErr := json.Unmarshal(nc.ExtraData(), &req); uErr != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "invalid operator-relay payload")
+		return
+	}
+
+	sess, err := s.GetSession(int(req.TargetID))
+	if err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("session %d not found", req.TargetID))
+		return
+	}
+	if sess.GetPeerRole().IsOperator() {
+		_ = nc.Reject(ssh.Prohibited, "relay not allowed against operator sessions")
+		return
+	}
+	agentConn := sess.GetSSHConn()
+	if agentConn == nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "target has no active connection")
+		return
+	}
+
+	// Open the real channel on the agent first, so a rejection can be reported.
+	agentChan, agentReqs, aErr := agentConn.OpenChannel(req.ChannelType, req.Payload)
+	if aErr != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, fmt.Sprintf("agent rejected channel %q: %v", req.ChannelType, aErr))
+		return
+	}
+	opChan, opReqs, acErr := nc.Accept()
+	if acErr != nil {
+		_ = agentChan.Close()
+		s.ErrorWith("Failed to accept operator relay channel",
+			slog.F("remote_addr", remoteAddr), slog.F("err", acErr))
+		return
+	}
+
+	s.DebugWith("Relaying operator channel",
+		slog.F("remote_addr", remoteAddr),
+		slog.F("target", req.TargetID),
+		slog.F("type", req.ChannelType))
+
+	proxyChannel(opChan, opReqs, agentChan, agentReqs)
+}
+
+// proxyChannel relays data and channel requests between two SSH channels until
+// both close.
+func proxyChannel(a ssh.Channel, aReqs <-chan *ssh.Request, b ssh.Channel, bReqs <-chan *ssh.Request) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(a, b)
+		_ = a.CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(b, a)
+		_ = b.CloseWrite()
+	}()
+	go forwardChannelRequests(aReqs, b)
+	go forwardChannelRequests(bReqs, a)
+	wg.Wait()
+	_ = a.Close()
+	_ = b.Close()
+}
+
+// forwardChannelRequests forwards channel requests one way, preserving replies.
+func forwardChannelRequests(in <-chan *ssh.Request, out ssh.Channel) {
+	for r := range in {
+		ok, err := out.SendRequest(r.Type, r.WantReply, r.Payload)
+		if r.WantReply {
+			_ = r.Reply(ok && err == nil, nil)
+		}
+	}
+}
+
+func (s *server) registerInboundOperator(conn ssh.Conn, closeFn func()) {
+	s.inboundOperatorsMutex.Lock()
+	defer s.inboundOperatorsMutex.Unlock()
+	if s.inboundOperators == nil {
+		s.inboundOperators = make(map[ssh.Conn]func())
+	}
+	s.inboundOperators[conn] = closeFn
+}
+
+func (s *server) unregisterInboundOperator(conn ssh.Conn) {
+	s.inboundOperatorsMutex.Lock()
+	defer s.inboundOperatorsMutex.Unlock()
+	delete(s.inboundOperators, conn)
+}
+
+func (s *server) closeInboundOperators() {
+	s.inboundOperatorsMutex.Lock()
+	defer s.inboundOperatorsMutex.Unlock()
+	for conn, closeFn := range s.inboundOperators {
+		if closeFn != nil {
+			closeFn()
+		}
+		_ = conn.Close()
+	}
+	s.inboundOperators = make(map[ssh.Conn]func())
+}

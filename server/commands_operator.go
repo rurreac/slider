@@ -1,0 +1,153 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"text/tabwriter"
+
+	"github.com/spf13/pflag"
+)
+
+const (
+	attachCmd   = "attach"
+	attachDesc  = "Attaches to a hub to control its sessions"
+	attachUsage = "Usage: attach [flags] <hub_url>"
+
+	detachCmd   = "detach"
+	detachDesc  = "Detaches from an attached hub"
+	detachUsage = "Usage: detach <handle>"
+
+	hubsCmd   = "hubs"
+	hubsDesc  = "Lists attached hubs"
+	hubsUsage = "Usage: hubs"
+)
+
+// AttachCommand connects the console to a hub.
+type AttachCommand struct{}
+
+func (c *AttachCommand) Name() string             { return attachCmd }
+func (c *AttachCommand) Description() string      { return attachDesc }
+func (c *AttachCommand) Usage() string            { return attachUsage }
+func (c *AttachCommand) IsRemoteCompletion() bool { return false }
+func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
+	svr := ctx.getServer()
+	ui := ctx.UI()
+
+	flags := pflag.NewFlagSet(attachCmd, pflag.ContinueOnError)
+	flags.SetOutput(ui.Writer())
+	fingerprint := flags.StringP("fingerprint", "f", "", "Hub fingerprint (from its startup logs)")
+	flags.Usage = func() {
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", attachDesc)
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n\n", attachUsage)
+		flags.PrintDefaults()
+		_, _ = fmt.Fprintf(ui.Writer(), "\n")
+	}
+
+	if pErr := flags.Parse(args); pErr != nil {
+		if errors.Is(pErr, pflag.ErrHelp) {
+			return nil
+		}
+		return pErr
+	}
+	if flags.NArg() != 1 {
+		return fmt.Errorf("exactly 1 argument required (hub URL), got %d", flags.NArg())
+	}
+	if *fingerprint == "" {
+		return fmt.Errorf("a hub --fingerprint is required (see the hub startup logs)")
+	}
+
+	url := flags.Args()[0]
+	ui.PrintInfo("Attaching to hub %s", url)
+
+	hub, err := dialHub(url, *fingerprint)
+	if err != nil {
+		return err
+	}
+	svr.addHub(hub)
+
+	count, cErr := hub.sessionCount()
+	if cErr != nil {
+		ui.PrintWarn("Attached to %s, but failed to read session count: %v", hub.handle, cErr)
+		return nil
+	}
+	ui.PrintSuccess("Attached to hub %s (%d session(s)). Use \"sessions\" to list them.", hub.handle, count)
+	return nil
+}
+
+// DetachCommand closes an attached hub connection.
+type DetachCommand struct{}
+
+func (c *DetachCommand) Name() string             { return detachCmd }
+func (c *DetachCommand) Description() string      { return detachDesc }
+func (c *DetachCommand) Usage() string            { return detachUsage }
+func (c *DetachCommand) IsRemoteCompletion() bool { return false }
+func (c *DetachCommand) Run(ctx *ExecutionContext, args []string) error {
+	svr := ctx.getServer()
+	ui := ctx.UI()
+
+	if len(args) != 1 {
+		return fmt.Errorf("exactly 1 argument required (handle), got %d", len(args))
+	}
+	handle := args[0]
+	if svr.removeHub(handle) {
+		ui.PrintSuccess("Detached from hub %s", handle)
+		return nil
+	}
+	return fmt.Errorf("no attached hub with handle %q", handle)
+}
+
+// writeHubRows writes one hub's session rows into a shared table
+// and returns the number written. Rows use the hub handle in the
+// Hub column; local-only columns are "--".
+func (s *server) writeHubRows(tw *tabwriter.Writer, handle string) (int, error) {
+	hub, ok := s.getHub(handle)
+	if !ok {
+		return 0, fmt.Errorf("no attached hub with handle %q", handle)
+	}
+	sessions, err := hub.listSessions()
+	if err != nil {
+		s.removeHubConn(hub)
+		return 0, fmt.Errorf("failed to query hub %s: %w", handle, err)
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
+	for _, se := range sessions {
+		conn := se.RemoteAddr
+		if conn == "" {
+			conn = "--"
+		}
+		_, _ = fmt.Fprintf(tw, "\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n",
+			se.ID, handle, "--", fmt.Sprintf("%s/%s", se.Arch, se.System), se.Role, se.User,
+			truncateHost(se.Hostname), "<-", conn, "--", "--/--", "--")
+	}
+	return len(sessions), nil
+}
+
+// HubsCommand lists attached hubs.
+type HubsCommand struct{}
+
+func (c *HubsCommand) Name() string             { return hubsCmd }
+func (c *HubsCommand) Description() string      { return hubsDesc }
+func (c *HubsCommand) Usage() string            { return hubsUsage }
+func (c *HubsCommand) IsRemoteCompletion() bool { return false }
+func (c *HubsCommand) Run(ctx *ExecutionContext, args []string) error {
+	svr := ctx.getServer()
+	ui := ctx.UI()
+
+	hubs := svr.listHubs()
+	if len(hubs) == 0 {
+		ui.PrintInfo("No hubs attached. Use \"attach\" to connect to one.")
+		return nil
+	}
+
+	tw := new(tabwriter.Writer)
+	tw.Init(ui.Writer(), 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintf(tw, "\n\tHandle\tURL\tFingerprint\t\n")
+	_, _ = fmt.Fprintf(tw, "\t------\t---\t-----------\t\n")
+	for _, hub := range hubs {
+		_, _ = fmt.Fprintf(tw, "\t%s\t%s\t%s\t\n", hub.handle, hub.rawURL, hub.fingerprint)
+	}
+	_, _ = fmt.Fprintln(tw)
+	_ = tw.Flush()
+	return nil
+}
