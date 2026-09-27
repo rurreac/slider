@@ -60,30 +60,33 @@ Usage:
   slider server [flags]
 
 Flags:
-      --address string               Server will bind to this address (default "0.0.0.0")
-      --auth                         Requires authentication throughout the server
-      --ca-store                     Store Server JSON with key and CA for later use
-      --ca-store-path string         Path for reading and/or storing a Server JSON
-      --caller-log                   Display caller information in logs
-      --certs string                 Path of a valid slider-certs json file
-      --colorless                    Disables logging colors
-      --headless                     Disables the internal console (CTR^C) and enables the Websocket Console
-  -h, --help                         help for server
-      --http-console                 Enables /console HTTP endpoint
-      --http-health                  Enables /health HTTP path
-      --http-redirect string         Redirects incoming HTTP to given URL
-      --http-server-header string    Sets a server header value
-      --http-status-code int         Status code [200|301|302|400|401|403|500|502|503] (default 200)
-      --http-template string         Path of a default file to serve
-      --http-version                 Enables /version HTTP path
-      --json-log                     Enables JSON formatted logging
-      --keepalive duration           Sets keepalive interval vs Clients (default 1m0s)
-      --listener-ca string           CA for verifying client certificates
-      --listener-cert string         Certificate for SSL listener
-      --listener-key string          Key for SSL listener
-      --port int                     port where Server will listen (default 8080)
-      --proto string                 Set your own proto string (default "slider-v3")
-      --verbose string               Adds verbosity [debug|info|warn|error|off] (default "info")
+      --address string              Server will bind to this address (default "0.0.0.0")
+      --auth                        Requires authentication throughout the server
+      --ca-store                    Store Server JSON with key and CA for later use
+      --ca-store-path string        Path for reading and/or storing a Server JSON
+      --caller-log                  Display caller information in logs
+      --certs string                Path of a valid slider-certs json file
+      --colorless                   Disables logging colors
+      --headless                    Disables the internal console (CTR^C) and enables the Websocket Console
+  -h, --help                        help for server
+      --http-console                Enables /console HTTP endpoint
+      --http-health                 Enables /health HTTP path
+      --http-redirect string        Redirects incoming HTTP to given URL
+      --http-server-header string   Sets a server header value
+      --http-status-code int        Status code [200|301|302|400|401|403|500|502|503] (default 200)
+      --http-template string        Path of a default file to serve
+      --http-version                Enables /version HTTP path
+      --json-log                    Enables JSON formatted logging
+      --keepalive duration          Sets keepalive interval vs Clients (default 1m0s)
+      --listener-ca string          CA for verifying client certificates
+      --listener-cert string        Certificate for SSL listener
+      --listener-key string         Key for SSL listener
+      --port int                    port where Server will listen (default 8080)
+      --proto string                Set your own proto string (default "slider-v3")
+      --registry                    Tracks connected Clients in a persisted host registry
+      --registry-expiry duration    Prune hosts not seen within this duration (0 disables) (default 168h0m0s)
+      --registry-path string        Path for reading and/or storing the host registry
+      --verbose string              Adds verbosity [debug|info|warn|error|off] (default "info")
 ```
 
 ### Environment Variables
