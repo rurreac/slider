@@ -167,19 +167,36 @@ func (s *server) handleOperatorRelayRequest(req *ssh.Request, opConn ssh.Conn, r
 	}
 
 	payload := msg.Payload
+	var fwdToken string
 	if msg.ReqType == conf.SSHRequestTcpIpForward || msg.ReqType == conf.SSHRequestSliderUDPForward {
-		if np, ok := s.registerReverseForward(opConn, msg.TargetID, msg.Payload); ok {
+		if np, token, ok := s.registerReverseForward(opConn, msg.TargetID, msg.Payload); ok {
 			payload = np
+			fwdToken = token
 		}
 	}
 
 	ok, reply, sErr := agentConn.SendRequest(msg.ReqType, req.WantReply, payload)
 	if sErr != nil {
+		if fwdToken != "" {
+			s.dropReverseForwardToken(fwdToken)
+		}
 		if req.WantReply {
 			_ = req.Reply(false, nil)
 		}
 		return
 	}
+
+	switch {
+	case fwdToken != "" && !ok:
+		// Agent rejected the forward; forget the token.
+		s.dropReverseForwardToken(fwdToken)
+	case fwdToken != "":
+		// Record the resolved bound port (in case the operator asked for port 0).
+		s.recordReverseForwardPort(fwdToken, reply)
+	case msg.ReqType == conf.SSHRequestCancelTcpIpForward && ok:
+		s.dropReverseForwardByPort(opConn, msg.TargetID, msg.Payload)
+	}
+
 	if req.WantReply {
 		_ = req.Reply(ok, reply)
 	}
@@ -187,25 +204,81 @@ func (s *server) handleOperatorRelayRequest(req *ssh.Request, opConn ssh.Conn, r
 
 // registerReverseForward injects an origin token into a reverse-forward request
 // payload and records the owning operator connection, so the agent's forwarded
-// channel can be routed back to it. Returns the rewritten payload.
-func (s *server) registerReverseForward(opConn ssh.Conn, targetID int64, payload []byte) ([]byte, bool) {
+// channel can be routed back to it. Returns the rewritten payload and the token.
+func (s *server) registerReverseForward(opConn ssh.Conn, targetID int64, payload []byte) ([]byte, string, bool) {
 	var fwd types.CustomTcpIpFwdRequest
 	if uErr := json.Unmarshal(payload, &fwd); uErr != nil {
-		return nil, false
+		return nil, "", false
 	}
 	token := fmt.Sprintf("rf-%d", atomic.AddInt64(&s.reverseFwdSeq, 1))
 	fwd.Origin = token
 	np, mErr := json.Marshal(fwd)
 	if mErr != nil {
-		return nil, false
+		return nil, "", false
+	}
+	var port uint32
+	if fwd.TcpIpFwdRequest != nil {
+		port = fwd.BindPort
 	}
 	s.operatorFwdsMutex.Lock()
 	if s.operatorFwds == nil {
 		s.operatorFwds = make(map[string]*operatorFwd)
 	}
-	s.operatorFwds[token] = &operatorFwd{opConn: opConn, targetID: targetID}
+	s.operatorFwds[token] = &operatorFwd{opConn: opConn, targetID: targetID, port: port}
 	s.operatorFwdsMutex.Unlock()
-	return np, true
+	return np, token, true
+}
+
+// recordReverseForwardPort updates a reverse-forward token with the resolved
+// bound port from the agent's reply (when the operator requested port 0).
+func (s *server) recordReverseForwardPort(token string, reply []byte) {
+	if len(reply) == 0 {
+		return
+	}
+	var resp types.TcpIpReqSuccess
+	if uErr := ssh.Unmarshal(reply, &resp); uErr != nil || resp.BoundPort == 0 {
+		return
+	}
+	s.operatorFwdsMutex.Lock()
+	if fwd, ok := s.operatorFwds[token]; ok {
+		fwd.port = resp.BoundPort
+	}
+	s.operatorFwdsMutex.Unlock()
+}
+
+// dropReverseForwardToken removes a single reverse-forward token.
+func (s *server) dropReverseForwardToken(token string) {
+	s.operatorFwdsMutex.Lock()
+	delete(s.operatorFwds, token)
+	s.operatorFwdsMutex.Unlock()
+}
+
+// dropReverseForwardByPort removes the reverse-forward owned by (opConn, target)
+// on the bound port carried in a cancel-tcpip-forward payload.
+func (s *server) dropReverseForwardByPort(opConn ssh.Conn, targetID int64, payload []byte) {
+	var req types.TcpIpFwdRequest
+	if uErr := ssh.Unmarshal(payload, &req); uErr != nil {
+		return
+	}
+	s.operatorFwdsMutex.Lock()
+	for token, fwd := range s.operatorFwds {
+		if fwd.opConn == opConn && fwd.targetID == targetID && fwd.port == req.BindPort {
+			delete(s.operatorFwds, token)
+		}
+	}
+	s.operatorFwdsMutex.Unlock()
+}
+
+// dropReverseForwardsForConn removes every reverse-forward owned by an operator
+// connection (used when that operator disconnects).
+func (s *server) dropReverseForwardsForConn(opConn ssh.Conn) {
+	s.operatorFwdsMutex.Lock()
+	for token, fwd := range s.operatorFwds {
+		if fwd.opConn == opConn {
+			delete(s.operatorFwds, token)
+		}
+	}
+	s.operatorFwdsMutex.Unlock()
 }
 
 // RelayForwardedChannel relays an agent-initiated forwarded channel (reverse
@@ -355,8 +428,11 @@ func (s *server) registerInboundOperator(conn ssh.Conn, closeFn func()) {
 
 func (s *server) unregisterInboundOperator(conn ssh.Conn) {
 	s.inboundOperatorsMutex.Lock()
-	defer s.inboundOperatorsMutex.Unlock()
 	delete(s.inboundOperators, conn)
+	s.inboundOperatorsMutex.Unlock()
+
+	// Drop any reverse forwards this operator owned.
+	s.dropReverseForwardsForConn(conn)
 }
 
 func (s *server) closeInboundOperators() {

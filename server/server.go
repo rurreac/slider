@@ -81,6 +81,7 @@ type server struct {
 type operatorFwd struct {
 	opConn   ssh.Conn
 	targetID int64
+	port     uint32 // bound port on the agent (resolved), for cancel cleanup
 }
 
 // LocalSocksServer tracks a standalone local SOCKS5 server with embedded mutex

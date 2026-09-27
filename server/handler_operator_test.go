@@ -194,3 +194,35 @@ func TestRelayForwardedChannel_FallsThrough(t *testing.T) {
 		t.Error("expected false for a forwarded channel with an unknown origin")
 	}
 }
+
+// TestReverseForwardCleanup verifies reverse-forward tokens are removed on cancel
+// (by bound port) and on operator disconnect (by connection).
+func TestReverseForwardCleanup(t *testing.T) {
+	s := &server{Logger: slog.NewLogger("rf-clean")}
+	payload, _ := json.Marshal(types.CustomTcpIpFwdRequest{
+		TcpIpFwdRequest: &types.TcpIpFwdRequest{BindPort: 8080},
+	})
+
+	_, token, ok := s.registerReverseForward(nil, 7, payload)
+	if !ok || token == "" {
+		t.Fatal("registerReverseForward failed")
+	}
+	if len(s.operatorFwds) != 1 {
+		t.Fatalf("expected 1 tracked forward, got %d", len(s.operatorFwds))
+	}
+
+	// Cancel by bound port removes it.
+	s.dropReverseForwardByPort(nil, 7, ssh.Marshal(&types.TcpIpFwdRequest{BindPort: 8080}))
+	if len(s.operatorFwds) != 0 {
+		t.Fatalf("expected 0 after cancel, got %d", len(s.operatorFwds))
+	}
+
+	// Disconnect removes all forwards owned by the connection.
+	if _, _, ok := s.registerReverseForward(nil, 7, payload); !ok {
+		t.Fatal("re-register failed")
+	}
+	s.dropReverseForwardsForConn(nil)
+	if len(s.operatorFwds) != 0 {
+		t.Fatalf("expected 0 after disconnect purge, got %d", len(s.operatorFwds))
+	}
+}
