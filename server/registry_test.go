@@ -3,6 +3,7 @@ package server
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"slider/pkg/interpreter"
 	"slider/pkg/session"
@@ -38,7 +39,7 @@ func TestHostRegistry_HostIDStable(t *testing.T) {
 }
 
 func TestHostRegistry_ReconcileOnlineOffline(t *testing.T) {
-	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), slog.NewLogger("test"))
+	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, slog.NewLogger("test"))
 
 	sess := newAgentSession(t, interpreter.BaseInfo{
 		Hostname: "devbox", User: "ric", System: "linux", Arch: "amd64",
@@ -75,7 +76,7 @@ func TestHostRegistry_ReconcileOnlineOffline(t *testing.T) {
 }
 
 func TestHostRegistry_SkipsOperatorAndInfoless(t *testing.T) {
-	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), slog.NewLogger("test"))
+	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, slog.NewLogger("test"))
 
 	// An operator session must not be catalogued as a host.
 	op := newAgentSession(t, interpreter.BaseInfo{Hostname: "op", System: "linux", Arch: "amd64"})
@@ -95,7 +96,7 @@ func TestHostRegistry_SkipsOperatorAndInfoless(t *testing.T) {
 func TestHostRegistry_SurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), hostRegistryFile)
 
-	first := newHostRegistry(path, slog.NewLogger("test"))
+	first := newHostRegistry(path, 0, slog.NewLogger("test"))
 	sess := newAgentSession(t, interpreter.BaseInfo{
 		Hostname: "homelab", User: "ric", System: "linux", Arch: "arm64",
 	})
@@ -107,7 +108,7 @@ func TestHostRegistry_SurvivesRestart(t *testing.T) {
 	wantFirstSeen := first.list()[0].FirstSeen
 
 	// Simulate a hub restart: a brand-new registry loading the same file.
-	second := newHostRegistry(path, slog.NewLogger("test"))
+	second := newHostRegistry(path, 0, slog.NewLogger("test"))
 	if err := second.load(); err != nil {
 		t.Fatalf("load failed: %v", err)
 	}
@@ -126,5 +127,44 @@ func TestHostRegistry_SurvivesRestart(t *testing.T) {
 	}
 	if hosts[0].Info.Hostname != "homelab" {
 		t.Errorf("expected persisted hostname 'homelab', got %q", hosts[0].Info.Hostname)
+	}
+}
+
+// TestHostRegistry_Expiry verifies offline hosts older than the expiry window are
+// pruned on reconcile, while recent ones are kept.
+func TestHostRegistry_Expiry(t *testing.T) {
+	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), time.Minute, slog.NewLogger("test"))
+
+	reg.hosts["stale"] = &HostEntry{
+		HostID: "stale", Info: interpreter.BaseInfo{System: "linux"},
+		LastSeen: time.Now().Add(-2 * time.Minute), Online: false,
+	}
+	reg.hosts["fresh"] = &HostEntry{
+		HostID: "fresh", Info: interpreter.BaseInfo{System: "linux"},
+		LastSeen: time.Now(), Online: false,
+	}
+
+	changed := reg.reconcile(nil)
+	if !changed {
+		t.Error("expected reconcile to report a change from pruning")
+	}
+	if reg.count() != 1 {
+		t.Fatalf("expected only the fresh host kept, got %d", reg.count())
+	}
+	if _, ok := reg.hosts["fresh"]; !ok {
+		t.Error("fresh host should have been kept")
+	}
+}
+
+// TestHostRegistry_ExpiryDisabled verifies a zero expiry never prunes.
+func TestHostRegistry_ExpiryDisabled(t *testing.T) {
+	reg := newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, slog.NewLogger("test"))
+	reg.hosts["old"] = &HostEntry{
+		HostID: "old", Info: interpreter.BaseInfo{System: "linux"},
+		LastSeen: time.Now().Add(-1000 * time.Hour), Online: false,
+	}
+	reg.reconcile(nil)
+	if reg.count() != 1 {
+		t.Fatalf("expected host kept with expiry disabled, got %d", reg.count())
 	}
 }

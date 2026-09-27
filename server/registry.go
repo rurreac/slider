@@ -20,6 +20,9 @@ const (
 	// registryReconcileInterval is how often the hub refreshes the
 	// registry from live sessions and persists any changes.
 	registryReconcileInterval = 10 * time.Second
+	// registryDefaultExpiry is how long an offline host is kept before being
+	// pruned from the registry. Zero disables expiry.
+	registryDefaultExpiry = 168 * time.Hour
 )
 
 // HostEntry is a single host tracked by the hub registry. It is the
@@ -43,14 +46,17 @@ type hostRegistry struct {
 	mu       sync.Mutex
 	hosts    map[string]*HostEntry
 	filePath string
+	expiry   time.Duration // offline hosts older than this are pruned (0 disables)
 	logger   *slog.Logger
 }
 
-// newHostRegistry creates an empty registry backed by filePath.
-func newHostRegistry(filePath string, logger *slog.Logger) *hostRegistry {
+// newHostRegistry creates an empty registry backed by filePath. Offline hosts not
+// seen within expiry are pruned on reconcile; a zero expiry disables pruning.
+func newHostRegistry(filePath string, expiry time.Duration, logger *slog.Logger) *hostRegistry {
 	return &hostRegistry{
 		hosts:    make(map[string]*HostEntry),
 		filePath: filePath,
+		expiry:   expiry,
 		logger:   logger,
 	}
 }
@@ -157,7 +163,8 @@ func (r *hostRegistry) reconcile(sessions []*session.BidirectionalSession) bool 
 		entry.SessionID = sess.GetID()
 	}
 
-	// Mark hosts that are no longer connected as offline.
+	// Mark hosts that are no longer connected as offline, and prune those that
+	// have been offline longer than the expiry window.
 	for id, entry := range r.hosts {
 		if seen[id] {
 			continue
@@ -167,6 +174,14 @@ func (r *hostRegistry) reconcile(sessions []*session.BidirectionalSession) bool 
 		}
 		entry.Online = false
 		entry.SessionID = 0
+
+		if r.expiry > 0 && now.Sub(entry.LastSeen) > r.expiry {
+			delete(r.hosts, id)
+			changed = true
+			r.logger.DebugWith("Pruned expired host from registry",
+				slog.F("host_id", id),
+				slog.F("last_seen", entry.LastSeen))
+		}
 	}
 
 	return changed

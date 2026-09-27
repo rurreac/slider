@@ -23,31 +23,32 @@ import (
 
 // Config holds all configuration for a server instance
 type Config struct {
-	Verbose      string
-	Address      string
-	Port         int
-	Keepalive    time.Duration
-	Colorless    bool
-	Auth         bool
-	CertJarFile  string
-	CaStore      bool
-	CaStorePath  string
-	TemplatePath string
-	ServerHeader string
-	HttpRedirect string
-	StatusCode   int
-	HttpVersion  bool
-	HttpHealth   bool
-	CustomProto  string
-	ListenerCert string
-	ListenerKey  string
-	ListenerCA   string
-	JsonLog      bool
-	CallerLog    bool
-	Headless     bool
-	HttpConsole  bool
-	Registry     bool   // Enables the persisted host registry (hub mode)
-	RegistryPath string // Path for reading and/or storing the host registry
+	Verbose        string
+	Address        string
+	Port           int
+	Keepalive      time.Duration
+	Colorless      bool
+	Auth           bool
+	CertJarFile    string
+	CaStore        bool
+	CaStorePath    string
+	TemplatePath   string
+	ServerHeader   string
+	HttpRedirect   string
+	StatusCode     int
+	HttpVersion    bool
+	HttpHealth     bool
+	CustomProto    string
+	ListenerCert   string
+	ListenerKey    string
+	ListenerCA     string
+	JsonLog        bool
+	CallerLog      bool
+	Headless       bool
+	HttpConsole    bool
+	Registry       bool          // Enables the persisted host registry (hub mode)
+	RegistryPath   string        // Path for reading and/or storing the host registry
+	RegistryExpiry time.Duration // Prune offline hosts not seen within this window (0 disables)
 }
 
 // RunServer starts a server with the given configuration
@@ -217,7 +218,7 @@ func RunServer(cfg *Config) {
 		if regPath == "" {
 			regPath = conf.GetSliderHome() + hostRegistryFile
 		}
-		s.registry = newHostRegistry(regPath, log)
+		s.registry = newHostRegistry(regPath, cfg.RegistryExpiry, log)
 		if lrErr := s.registry.load(); lrErr != nil {
 			s.WarnWith("Failed to load host registry", slog.F("err", lrErr))
 		} else {

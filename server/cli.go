@@ -12,31 +12,32 @@ import (
 // NewCommand creates the server cobra command
 func NewCommand() *cobra.Command {
 	var (
-		verbose      string
-		address      string
-		port         int
-		keepalive    time.Duration
-		colorless    bool
-		auth         bool
-		certJarFile  string
-		caStore      bool
-		caStorePath  string
-		templatePath string
-		serverHeader string
-		httpRedirect string
-		statusCode   int
-		httpVersion  bool
-		httpHealth   bool
-		customProto  string
-		listenerCert string
-		listenerKey  string
-		listenerCA   string
-		jsonLog      bool
-		callerLog    bool
-		headless     bool
-		httpConsole  bool
-		registry     bool
-		registryPath string
+		verbose        string
+		address        string
+		port           int
+		keepalive      time.Duration
+		colorless      bool
+		auth           bool
+		certJarFile    string
+		caStore        bool
+		caStorePath    string
+		templatePath   string
+		serverHeader   string
+		httpRedirect   string
+		statusCode     int
+		httpVersion    bool
+		httpHealth     bool
+		customProto    string
+		listenerCert   string
+		listenerKey    string
+		listenerCA     string
+		jsonLog        bool
+		callerLog      bool
+		headless       bool
+		httpConsole    bool
+		registry       bool
+		registryPath   string
+		registryExpiry time.Duration
 	)
 
 	cmd := &cobra.Command{
@@ -52,31 +53,32 @@ its integrated Console by pressing CTR^C at any time.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Build configuration from flags
 			cfg := &Config{
-				Verbose:      verbose,
-				Address:      address,
-				Port:         port,
-				Keepalive:    keepalive,
-				Colorless:    colorless,
-				Auth:         auth,
-				CertJarFile:  certJarFile,
-				CaStore:      caStore,
-				CaStorePath:  caStorePath,
-				TemplatePath: templatePath,
-				ServerHeader: serverHeader,
-				HttpRedirect: httpRedirect,
-				StatusCode:   statusCode,
-				HttpVersion:  httpVersion,
-				HttpHealth:   httpHealth,
-				CustomProto:  customProto,
-				ListenerCert: listenerCert,
-				ListenerKey:  listenerKey,
-				ListenerCA:   listenerCA,
-				JsonLog:      jsonLog,
-				CallerLog:    callerLog,
-				Headless:     headless,
-				HttpConsole:  httpConsole,
-				Registry:     registry,
-				RegistryPath: registryPath,
+				Verbose:        verbose,
+				Address:        address,
+				Port:           port,
+				Keepalive:      keepalive,
+				Colorless:      colorless,
+				Auth:           auth,
+				CertJarFile:    certJarFile,
+				CaStore:        caStore,
+				CaStorePath:    caStorePath,
+				TemplatePath:   templatePath,
+				ServerHeader:   serverHeader,
+				HttpRedirect:   httpRedirect,
+				StatusCode:     statusCode,
+				HttpVersion:    httpVersion,
+				HttpHealth:     httpHealth,
+				CustomProto:    customProto,
+				ListenerCert:   listenerCert,
+				ListenerKey:    listenerKey,
+				ListenerCA:     listenerCA,
+				JsonLog:        jsonLog,
+				CallerLog:      callerLog,
+				Headless:       headless,
+				HttpConsole:    httpConsole,
+				Registry:       registry,
+				RegistryPath:   registryPath,
+				RegistryExpiry: registryExpiry,
 			}
 
 			// Call the RunServer function
@@ -109,6 +111,7 @@ its integrated Console by pressing CTR^C at any time.`,
 	cmd.Flags().BoolVar(&httpConsole, "http-console", false, "Enables /console HTTP endpoint")
 	cmd.Flags().BoolVar(&registry, "registry", false, "Tracks connected Clients in a persisted host registry")
 	cmd.Flags().StringVar(&registryPath, "registry-path", "", "Path for reading and/or storing the host registry")
+	cmd.Flags().DurationVar(&registryExpiry, "registry-expiry", registryDefaultExpiry, "Prune hosts not seen within this duration (0 disables)")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
 	if conf.Version == "development" {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
