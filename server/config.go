@@ -149,7 +149,7 @@ func RunServer(cfg *Config) {
 	var serverKeyPair *scrypt.ServerKeyPair
 	var privateKeySigner ssh.Signer
 	if cfg.CaStore || cfg.CaStorePath != "" {
-		kp := conf.GetSliderHome() + serverCertFile
+		kp := conf.GetSliderHome() + conf.ServerCertFile
 
 		if cfg.CaStorePath != "" {
 			kp = cfg.CaStorePath
@@ -198,7 +198,7 @@ func RunServer(cfg *Config) {
 		s.Warnf("Client Authentication enabled, a valid certificate will be required")
 
 		if s.certJarFile == "" {
-			s.certJarFile = conf.GetSliderHome() + clientCertsFile
+			s.certJarFile = conf.GetSliderHome() + conf.ClientCertsFile
 		}
 		if lcErr := s.loadCertJar(); lcErr != nil {
 			s.Fatalf("%v", lcErr)

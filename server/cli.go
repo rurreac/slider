@@ -9,8 +9,31 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// NewCommand creates the server cobra command
+// NewCommand creates the server cobra command.
 func NewCommand() *cobra.Command {
+	return newServerCommand("server", "Runs a Slider Server instance",
+		`Creates a new Slider Server instance and waits for
+incoming Slider Client connections on the defined port.
+
+Interaction with Slider Clients can be performed through
+its integrated Console by pressing CTR^C at any time.`, false)
+}
+
+// NewHubCommand creates the hub cobra command: a Server preset that always runs
+// with authentication, CA store, colorless logs, headless mode and the host
+// registry enabled. Those presets are not exposed as flags; every other Server
+// flag remains available.
+func NewHubCommand() *cobra.Command {
+	return newServerCommand("hub", "Runs a Slider Server preset as a hub",
+		`Runs a Slider Server preset as a hub: authentication, CA store, colorless
+logs, headless mode and the host registry are always enabled and cannot be
+changed here. Every other Server flag remains available.`, true)
+}
+
+// newServerCommand builds the server command. When preset is true (the hub),
+// the auth, ca-store, colorless, headless and registry flags are forced on and
+// hidden from the flag set; all other flags stay available.
+func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 	var (
 		verbose        string
 		address        string
@@ -40,14 +63,18 @@ func NewCommand() *cobra.Command {
 		registryExpiry time.Duration
 	)
 
-	cmd := &cobra.Command{
-		Use:   "server",
-		Short: "Runs a Slider Server instance",
-		Long: `Creates a new Slider Server instance and waits for
-incoming Slider Client connections on the defined port.
+	if hub {
+		auth = true
+		caStore = true
+		colorless = true
+		headless = true
+		registry = true
+	}
 
-Interaction with Slider Clients can be performed through
-its integrated Console by pressing CTR^C at any time.`,
+	cmd := &cobra.Command{
+		Use:          use,
+		Short:        short,
+		Long:         long,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -92,10 +119,7 @@ its integrated Console by pressing CTR^C at any time.`,
 	cmd.Flags().StringVar(&address, "address", "0.0.0.0", "Server will bind to this address")
 	cmd.Flags().IntVar(&port, "port", 8080, "port where Server will listen")
 	cmd.Flags().DurationVar(&keepalive, "keepalive", conf.Keepalive, "Sets keepalive interval vs Clients")
-	cmd.Flags().BoolVar(&colorless, "colorless", false, "Disables logging colors")
-	cmd.Flags().BoolVar(&auth, "auth", false, "Requires authentication throughout the server")
 	cmd.Flags().StringVar(&certJarFile, "certs", "", "Path of a valid slider-certs json file")
-	cmd.Flags().BoolVar(&caStore, "ca-store", false, "Store Server JSON with key and CA for later use")
 	cmd.Flags().StringVar(&caStorePath, "ca-store-path", "", "Path for reading and/or storing a Server JSON")
 	cmd.Flags().StringVar(&templatePath, "http-template", "", "Path of a default file to serve")
 	cmd.Flags().StringVar(&serverHeader, "http-server-header", "", "Sets a server header value")
@@ -107,14 +131,22 @@ its integrated Console by pressing CTR^C at any time.`,
 	cmd.Flags().StringVar(&listenerCert, "listener-cert", "", "Certificate for SSL listener")
 	cmd.Flags().StringVar(&listenerKey, "listener-key", "", "Key for SSL listener")
 	cmd.Flags().StringVar(&listenerCA, "listener-ca", "", "CA for verifying client certificates")
-	cmd.Flags().BoolVar(&headless, "headless", false, "Disables the internal console (CTR^C) and enables the Websocket Console")
 	cmd.Flags().BoolVar(&httpConsole, "http-console", false, "Enables /console HTTP endpoint")
-	cmd.Flags().BoolVar(&registry, "registry", false, "Tracks connected Clients in a persisted host registry")
 	cmd.Flags().StringVar(&registryPath, "registry-path", "", "Path for reading and/or storing the host registry")
 	cmd.Flags().DurationVar(&registryExpiry, "registry-expiry", registryDefaultExpiry, "Prune hosts not seen within this duration (0 disables)")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
 	if conf.Version == "development" {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
+	}
+
+	// The preset flags are hidden and forced on for the hub; only the plain
+	// server exposes them.
+	if !hub {
+		cmd.Flags().BoolVar(&colorless, "colorless", false, "Disables logging colors")
+		cmd.Flags().BoolVar(&auth, "auth", false, "Requires authentication throughout the server")
+		cmd.Flags().BoolVar(&caStore, "ca-store", false, "Store Server JSON with key and CA for later use")
+		cmd.Flags().BoolVar(&headless, "headless", false, "Disables the internal console (CTR^C) and enables the Websocket Console")
+		cmd.Flags().BoolVar(&registry, "registry", false, "Tracks connected Clients in a persisted host registry")
 	}
 
 	// Mark flag dependencies

@@ -21,11 +21,6 @@ import (
 	"slider/pkg/slog"
 )
 
-const (
-	clientCertsFile = "client-certs.json"
-	serverCertFile  = "server-cert.json"
-)
-
 // sessionTrack keeps track of sessions and clients
 type sessionTrack struct {
 	SessionCount  int64                                   // Number of Sessions created

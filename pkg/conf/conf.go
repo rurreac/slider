@@ -5,6 +5,12 @@ import (
 	"runtime"
 )
 
+// Slider home file names
+const (
+	ServerCertFile  = "server-cert.json"
+	ClientCertsFile = "client-certs.json"
+)
+
 func ensurePath(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		// If we store actual certificates here some ssh/sftp clients may complain
