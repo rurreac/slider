@@ -1,7 +1,11 @@
 package scrypt
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/base64"
+	"net"
 	"os"
 	"testing"
 )
@@ -130,5 +134,58 @@ func TestSSHSignerFromFile(t *testing.T) {
 	_, err = ServerKeyPairFromFile("/non-existent-directory/non-existent-file")
 	if err == nil {
 		t.Error("Expected error with invalid file path, got nil")
+	}
+}
+
+func TestCreateTLSServerCertificate_BrowserFriendly(t *testing.T) {
+	ca, err := CreateCA()
+	if err != nil {
+		t.Fatalf("CreateCA failed: %v", err)
+	}
+	gc, err := ca.CreateTLSServerCertificate("example.local")
+	if err != nil {
+		t.Fatalf("CreateTLSServerCertificate failed: %v", err)
+	}
+
+	// Leaf key must be ECDSA P-256, not Ed25519, for broad browser support.
+	pub, ok := gc.Cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("expected ECDSA public key, got %T", gc.Cert.PublicKey)
+	}
+	if pub.Curve != elliptic.P256() {
+		t.Errorf("expected P-256 curve, got %v", pub.Curve)
+	}
+
+	// Must carry serverAuth and the documented SANs.
+	foundServerAuth := false
+	for _, u := range gc.Cert.ExtKeyUsage {
+		if u == x509.ExtKeyUsageServerAuth {
+			foundServerAuth = true
+		}
+	}
+	if !foundServerAuth {
+		t.Error("expected ExtKeyUsageServerAuth")
+	}
+	hasDNS := func(name string) bool {
+		for _, d := range gc.Cert.DNSNames {
+			if d == name {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasDNS("localhost") || !hasDNS("example.local") {
+		t.Errorf("expected DNS SANs localhost and example.local, got %v", gc.Cert.DNSNames)
+	}
+	if gc.Cert.Subject.CommonName != "example.local" {
+		t.Errorf("expected CN example.local, got %q", gc.Cert.Subject.CommonName)
+	}
+	if len(gc.Cert.IPAddresses) == 0 || !gc.Cert.IPAddresses[0].Equal(net.ParseIP("127.0.0.1")) {
+		t.Errorf("expected loopback IP SAN 127.0.0.1, got %v", gc.Cert.IPAddresses)
+	}
+
+	// The generated TLS cert must be usable.
+	if len(gc.TLSCert.Certificate) == 0 {
+		t.Error("expected a usable TLS certificate")
 	}
 }

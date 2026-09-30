@@ -2,7 +2,9 @@ package scrypt
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -190,6 +193,120 @@ func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCert
 		CertPEM:    certPEM.Bytes(),
 		KeyPEM:     keyPEM.Bytes(),
 		TLSCert:    tlsCert,
+	}, nil
+}
+
+// CreateTLSServerCertificate creates a browser-friendly ECDSA P-256 rather than Ed25519
+// TLS server certificate for the given server names, signed by the CA.
+// The first name is used as the Common Name; every name becomes a SAN.
+// The loopback (localhost / 127.0.0.1) is always included as a convenience SAN.
+// With no names it defaults to "localhost".
+func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string) (*GeneratedCertificate, error) {
+	// Normalize the names: trim, drop empties, default to localhost.
+	names := make([]string, 0, len(serverNames))
+	for _, n := range serverNames {
+		if n = strings.TrimSpace(n); n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		names = []string{"localhost"}
+	}
+	commonName := names[0]
+
+	// Generate an ECDSA P-256 key for browser support.
+	privateKey, gErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if gErr != nil {
+		return nil, fmt.Errorf("failed to generate key pair: %v", gErr)
+	}
+
+	serialNumber, rErr := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if rErr != nil {
+		return nil, fmt.Errorf("failed to generate serial number: %v", rErr)
+	}
+
+	notBefore := time.Now()
+	notAfter := notBefore.AddDate(10, 0, 0)
+
+	// Build SANs from the names, always including the loopback so a cert works
+	// locally too. Each name is classified as an IP or DNS SAN, and duplicates
+	// are dropped.
+	var dnsNames []string
+	var ipAddrs []net.IP
+	dnsSeen := make(map[string]bool)
+	ipSeen := make(map[string]bool)
+	addName := func(n string) {
+		if ip := net.ParseIP(n); ip != nil {
+			if key := ip.String(); !ipSeen[key] {
+				ipSeen[key] = true
+				ipAddrs = append(ipAddrs, ip)
+			}
+			return
+		}
+		if !dnsSeen[n] {
+			dnsSeen[n] = true
+			dnsNames = append(dnsNames, n)
+		}
+	}
+	addName("localhost")
+	addName("127.0.0.1")
+	for _, n := range names {
+		addName(n)
+	}
+
+	certTemplate := &x509.Certificate{
+		SerialNumber: serialNumber,
+		Subject: pkix.Name{
+			CommonName: commonName,
+		},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+		IPAddresses:           ipAddrs,
+		DNSNames:              dnsNames,
+	}
+
+	// Sign the leaf with the CA. The CA key stays Ed25519; only the leaf key
+	// type matters for the browsers that reject Ed25519 end-entity certs.
+	certDER, ccErr := x509.CreateCertificate(rand.Reader, certTemplate, ca.Template, &privateKey.PublicKey, ca.CAPrivateKey)
+	if ccErr != nil {
+		return nil, fmt.Errorf("failed to create certificate: %v", ccErr)
+	}
+
+	cert, pcErr := x509.ParseCertificate(certDER)
+	if pcErr != nil {
+		return nil, fmt.Errorf("failed to parse certificate: %v", pcErr)
+	}
+
+	certPEM := new(bytes.Buffer)
+	if peErr := pem.Encode(certPEM, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); peErr != nil {
+		return nil, fmt.Errorf("failed to encode certificate to PEM: %v", peErr)
+	}
+
+	privKeyBytes, mErr := x509.MarshalPKCS8PrivateKey(privateKey)
+	if mErr != nil {
+		return nil, fmt.Errorf("failed to marshal private key: %v", mErr)
+	}
+	keyPEM := new(bytes.Buffer)
+	if keErr := pem.Encode(keyPEM, &pem.Block{Type: "PRIVATE KEY", Bytes: privKeyBytes}); keErr != nil {
+		return nil, fmt.Errorf("failed to encode key to PEM: %v", keErr)
+	}
+
+	tlsCert, tErr := tls.X509KeyPair(certPEM.Bytes(), keyPEM.Bytes())
+	if tErr != nil {
+		return nil, fmt.Errorf("failed to create TLS certificate: %v", tErr)
+	}
+
+	// PrivateKey is left unset: it is typed for Ed25519 and unused for TLS
+	// serving, which only needs TLSCert.
+	return &GeneratedCertificate{
+		Cert:    cert,
+		CertPEM: certPEM.Bytes(),
+		KeyPEM:  keyPEM.Bytes(),
+		TLSCert: tlsCert,
 	}, nil
 }
 
