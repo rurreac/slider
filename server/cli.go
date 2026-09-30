@@ -25,14 +25,15 @@ its integrated Console by pressing CTR^C at any time.`, false)
 // flag remains available.
 func NewHubCommand() *cobra.Command {
 	return newServerCommand("hub", "Runs a Slider Server preset as a hub",
-		`Runs a Slider Server preset as a hub: authentication, CA store, colorless
-logs, headless mode and the host registry are always enabled and cannot be
-changed here. Every other Server flag remains available.`, true)
+		`Runs a Slider Server preset as a hub: TLS, authentication, CA store, headless mode,
+host registry, etc. are always enabled and cannot be changed here.
+Every other Server flag remains available.
+
+Because a hub serves TLS, --listener-cert and --listener-key are
+required; use the "cert" command to issue them. `, true)
 }
 
-// newServerCommand builds the server command. When preset is true (the hub),
-// the auth, ca-store, colorless, headless and registry flags are forced on and
-// hidden from the flag set; all other flags stay available.
+// newServerCommand builds the server command. Allows a hub preset.
 func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 	var (
 		verbose        string
@@ -139,8 +140,7 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
 	}
 
-	// The preset flags are hidden and forced on for the hub; only the plain
-	// server exposes them.
+	// The preset flags are hidden and forced on for the hub
 	if !hub {
 		cmd.Flags().BoolVar(&colorless, "colorless", false, "Disables logging colors")
 		cmd.Flags().BoolVar(&auth, "auth", false, "Requires authentication throughout the server")
@@ -153,6 +153,12 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 	cmd.MarkFlagsRequiredTogether("listener-cert", "listener-key")
 	if listenerCA != "" {
 		cmd.MarkFlagsRequiredTogether("listener-ca", "listener-cert", "listener-key")
+	}
+
+	// A hub must serve TLS
+	if hub {
+		_ = cmd.MarkFlagRequired("listener-cert")
+		_ = cmd.MarkFlagRequired("listener-key")
 	}
 
 	return cmd
