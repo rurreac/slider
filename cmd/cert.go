@@ -20,6 +20,7 @@ func newCertCommand() *cobra.Command {
 	var (
 		serverNames []string
 		outDir      string
+		dumpCAKey   bool
 	)
 
 	cmd := &cobra.Command{
@@ -68,6 +69,16 @@ The flag may be repeated to issue several certificates in one run:
 
 			fmt.Printf("\nCA Store path:   %s\n", storePath)
 			fmt.Printf("CA certificate:  %s\n", caPath)
+
+			// Optionally dump the CA private key so certificates can be signed
+			// with external tooling. It is secret, so restrict its permissions.
+			if dumpCAKey {
+				caKeyPath := filepath.Join(outDir, "ca_key.pem")
+				if wErr := os.WriteFile(caKeyPath, keyPair.CertificateAuthority.KeyPEM, 0600); wErr != nil {
+					return fmt.Errorf("failed to write CA key %q: %w", caKeyPath, wErr)
+				}
+				fmt.Printf("CA key:          %s\n", caKeyPath)
+			}
 
 			var firstCert, firstKey string
 			for _, entry := range serverNames {
@@ -119,6 +130,7 @@ The flag may be repeated to issue several certificates in one run:
 	cmd.Flags().StringArrayVar(&serverNames, "servername", []string{"localhost"},
 		"Server name(s) for a certificate; allows comma-separate SANs")
 	cmd.Flags().StringVar(&outDir, "out", conf.GetSliderHome(), "Directory where the certificates, keys and CA are written")
+	cmd.Flags().BoolVar(&dumpCAKey, "ca-key", false, "Also dump the CA private key")
 
 	return cmd
 }

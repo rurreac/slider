@@ -208,6 +208,8 @@ The flags `--listener-cert` and `--listener-key` allow us to provide your own ce
 
 If the flag `--listener-ca` is provided, the listener will also verify the client certificate against this CA certificate.
 
+A hub always serves TLS, so `--listener-cert` and `--listener-key` are required when running the `hub` command. The [`cert`](#cert) command can issue them from the Server CA.
+
 ### Console
 
 ```
@@ -305,6 +307,9 @@ runs its next keepalive check will shut down.
 ##### Hubs
 A headless Server (`--headless`) that tracks its Clients in a host registry (`--registry`) acts as a hub: besides
 receiving Client sessions, it accepts administration connections from other Slider consoles on its `/operator/ws` endpoint.
+
+The `hub` command runs a Server with those presets always enabled. Because a hub serves TLS, it requires `--listener-cert`
+and `--listener-key`; issue them with the [`cert`](#cert) command.
 
 From a console you can `attach` to a hub, `detach` from it, and list the attached ones with `hubs`:
 ```
@@ -479,7 +484,8 @@ If the server was run with the `--ca-store` flag, the CA certificate and key wil
 If we generated our own certificates for server or client listeners with this CA, we can also provide this CA to authenticate
 listener client certificates.
 
-Once you have the dump the CA certificate and key, you can use them to create your own certificates for listeners (server or client) as in the example below:
+Once you have the dump of the CA certificate and key, you can use them to create your own certificates for listeners (server or client) as in the example below or
+instead of running `openssl` by hand, the [`cert`](#cert) command issues these certificates directly from the Server CA:
 
 1. Generate ECDSA/prime256v1 key:
 ```
@@ -726,3 +732,38 @@ When using this flag, you should also provide `--server-name` to specify the exp
 ##### `--server-name`:
 Specifies the server name for TLS verification. This is used in combination with `--ca` to verify that the server's certificate matches the expected server name.
 
+
+## Cert
+
+```
+Loads or creates a CA store if not exists and issues browser-friendly (ECDSA P-256)
+signed TLS server certificates.
+
+The CA certificate is also written out so it can be trusted by clients or passed
+to --listener-ca for mTLS.
+
+Each --servername flag produces one certificate. A comma-separated list within a
+single flag adds every name as a SAN on that certificate.
+
+The flag may be repeated to issue several certificates in one run:
+  slider cert --servername=a.example.com,b.example.com --servername=c.example.org
+
+Usage:
+  slider cert [flags]
+
+Flags:
+      --ca-key                   Also dump the CA private key
+  -h, --help                     help for cert
+      --out string               Directory where the certificates, keys and CA are written (default "~/.slider/")
+      --servername stringArray   Server name(s) for a certificate; allows comma-separate SANs (default [localhost])
+```
+
+The `cert` command is the built-in equivalent of the manual `openssl` recipe from the [Certs](#certs) section: it reuses
+the Server CA, creating and persisting one in the CA store if none exists yet, so the same CA can later be reused by a
+Server or hub run with `--ca-store`.
+
+Each run writes a `ca_cert.pem` and, per `--servername` flag, a `.crt`/`.key` pair named after the first name in that
+flag. The first name is also the certificate Common Name, and the loopback (`localhost` / `127.0.0.1`) is always added as
+a SAN. The generated pair can be passed straight to `--listener-cert` and `--listener-key`.
+
+Passing `--ca-key` also dumps the CA private key to `ca_key.pem`, so certificates can be signed with `openssl` as well.
