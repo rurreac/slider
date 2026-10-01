@@ -75,6 +75,13 @@ func (c *CertsCommand) Run(ctx *ExecutionContext, args []string) error {
 		return runCertsOnHub(ctx, *cHub, *cNew, *cRemove, *cSSH, *cCA)
 	}
 
+	// Local certificate management only exists when authentication is enabled.
+	if !svr.authOn {
+		ui.PrintWarn("Local authentication is disabled; the local certificate jar is unavailable")
+		ui.PrintInfo("Use -H <hub> to manage certificates on an attached hub")
+		return nil
+	}
+
 	if changedCount == 0 {
 		// List certificates
 		if svr.certTrack != nil {
