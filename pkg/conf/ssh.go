@@ -31,14 +31,9 @@ const (
 	SSHChannelDirectUDP    = "direct-udp"
 	SSHChannelForwardedUDP = "forwarded-udp"
 	// SSHChannelOperatorRelay wraps an operator channel bound for a target agent.
-	// The hub unwraps it, opens the real channel on that agent, and
-	// forwards data and channel requests both ways. ExtraData:
-	// json(types.OperatorRelayRequest)
-	SSHChannelOperatorRelay = "operator-relay"
+	SSHChannelOperatorRelay = "operator-relay" // ExtraData: json(types.OperatorRelayRequest)
 	// SSHChannelOperatorForwarded carries an agent-initiated forwarded channel
-	// (reverse forward) from the hub back to the owning operator. ExtraData:
-	// json(types.OperatorRelayRequest) with the original forwarded payload.
-	SSHChannelOperatorForwarded = "operator-forwarded"
+	SSHChannelOperatorForwarded = "operator-forwarded" // ExtraData: json(types.OperatorRelayRequest)
 )
 
 // Slider Specific Request Types
@@ -48,13 +43,21 @@ const (
 	SSHRequestSliderTCPIPForward = "slider-tcpip-forward" // payload: json.Marshal(types.CustomTcpIpFwdRequest)
 	SSHRequestShutdown           = "shutdown"
 	SSHRequestSliderUDPForward   = "slider-udp-forward"
-	// Operator control-plane global requests (operator -> hub).
-	// Reply payloads: json(types.OperatorSessionList) and json(types.OperatorSessionCount)
-	SSHRequestOperatorSessionList  = "operator-session-list"
-	SSHRequestOperatorSessionCount = "operator-session-count"
-	// SSHRequestOperatorRelayRequest wraps a connection-level request bound for a
-	// target agent (e.g. reverse-forward setup). Payload: json(types.OperatorRelayRequestMsg)
-	SSHRequestOperatorRelayRequest = "operator-relay-request"
+	// Operator control-plane global requests (operator -> hub)
+	SSHRequestOperatorSessionList  = "operator-session-list"  // payloads: json(types.OperatorSessionList)
+	SSHRequestOperatorSessionCount = "operator-session-count" // payload: json(types.OperatorSessionCount)
+	// SSHRequestOperatorRelayRequest wraps a connection-level request bound for a target agent (e.g. reverse-forward setup).
+	SSHRequestOperatorRelayRequest = "operator-relay-request" // Payload: json(types.OperatorRelayRequestMsg)
+	// Operator certificate-jar management global requests (operator -> hub).
+	// Request/reply payloads are JSON (see pkg/types/operator.go):
+	//   list   reply -> types.OperatorCertList
+	//   new    reply -> types.OperatorCertItem
+	//   remove payload types.OperatorCertRemoveReq, reply is an empty ack
+	//   ca     reply -> types.OperatorCAResp
+	SSHRequestOperatorCertList   = "operator-cert-list"
+	SSHRequestOperatorCertNew    = "operator-cert-new"
+	SSHRequestOperatorCertRemove = "operator-cert-remove"
+	SSHRequestOperatorCADump     = "operator-ca-dump"
 )
 
 // Forwarding Protocols

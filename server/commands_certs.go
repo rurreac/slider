@@ -35,6 +35,7 @@ func (c *CertsCommand) Run(ctx *ExecutionContext, args []string) error {
 	cRemove := certsFlags.IntP("remove", "r", 0, "Remove matching index from the Certificate Jar")
 	cSSH := certsFlags.IntP("dump-ssh", "d", 0, "Dump corresponding CertID SSH keys")
 	cCA := certsFlags.BoolP("dump-ca", "c", false, "Dump CA Certificate and key")
+	cHub := certsFlags.StringP("hub", "H", "", "Target an attached hub handle instead of the local jar")
 
 	certsFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", certsDesc)
@@ -67,6 +68,11 @@ func (c *CertsCommand) Run(ctx *ExecutionContext, args []string) error {
 
 	if changedCount > 1 {
 		return fmt.Errorf("flags --new, --remove, --dump-ssh and --dump-ca cannot be used together")
+	}
+
+	// When a hub handle is given, act on that remote hub's jar over the attached connection
+	if *cHub != "" {
+		return runCertsOnHub(ctx, *cHub, *cNew, *cRemove, *cSSH, *cCA)
 	}
 
 	if changedCount == 0 {
@@ -169,4 +175,87 @@ func (c *CertsCommand) Run(ctx *ExecutionContext, args []string) error {
 		return nil
 	}
 	return nil
+}
+
+// runCertsOnHub executes a certificate operation against an attached hub's client-certificate jar
+func runCertsOnHub(ctx *ExecutionContext, handle string, newFlag bool, removeID, sshID int, caFlag bool) error {
+	svr := ctx.getServer()
+	ui := ctx.UI()
+
+	hub, ok := svr.getHub(handle)
+	if !ok {
+		return fmt.Errorf("no attached hub with handle %q", handle)
+	}
+
+	switch {
+	case caFlag:
+		resp, err := hub.dumpCA()
+		if err != nil {
+			return err
+		}
+		if len(resp.CertPEM) == 0 {
+			ui.PrintInfo("No CA certificate found on hub %s", handle)
+			return nil
+		}
+		ui.PrintInfo("CA Certificate:\n%s", resp.CertPEM)
+		ui.PrintInfo("CA Private Key:\n%s", resp.KeyPEM)
+		return nil
+
+	case sshID > 0:
+		certs, err := hub.listCerts()
+		if err != nil {
+			return err
+		}
+		for _, item := range certs {
+			if item.ID == int64(sshID) {
+				ui.PrintWarn("Hub certificates are dumped to console; save them locally if needed")
+				ui.PrintInfo("Private Key: %s", item.PrivateKey)
+				ui.PrintInfo("Fingerprint: %s", item.FingerPrint)
+				return nil
+			}
+		}
+		return fmt.Errorf("certID %d not found on hub %s", sshID, handle)
+
+	case newFlag:
+		item, err := hub.newCert()
+		if err != nil {
+			return err
+		}
+		ui.PrintInfo("Private Key: %s", item.PrivateKey)
+		ui.PrintInfo("Fingerprint: %s", item.FingerPrint)
+		return nil
+
+	case removeID > 0:
+		if err := hub.removeCert(int64(removeID)); err != nil {
+			return err
+		}
+		ui.PrintSuccess("Certificate ID %d successfully removed from hub %s", removeID, handle)
+		return nil
+
+	default:
+		certs, err := hub.listCerts()
+		if err != nil {
+			return err
+		}
+		if len(certs) == 0 {
+			ui.PrintInfo("No certificates found on hub %s", handle)
+			return nil
+		}
+		tw := new(tabwriter.Writer)
+		tw.Init(ui.Writer(), 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintf(tw, "\n\tID\tFingerprint\t")
+		_, _ = fmt.Fprintf(tw, "\n\t--\t-----------\t\n")
+		for _, item := range certs {
+			_, _ = fmt.Fprintf(tw, "\t%d\t%s\t\n", item.ID, item.FingerPrint)
+		}
+		_, _ = fmt.Fprintln(tw)
+		_, _ = fmt.Fprintf(tw, "\n\tID\tPrivate Key\t")
+		_, _ = fmt.Fprintf(tw, "\n\t--\t-----------\t\n")
+		for _, item := range certs {
+			_, _ = fmt.Fprintf(tw, "\t%d\t%s\t\n", item.ID, item.PrivateKey)
+		}
+		_, _ = fmt.Fprintln(tw)
+		_ = tw.Flush()
+		return nil
+	}
 }

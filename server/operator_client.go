@@ -139,6 +139,58 @@ func (c *hubConn) listSessions() ([]types.OperatorSessionInfo, error) {
 	return list.Sessions, nil
 }
 
+// listCerts pulls the hub's client-certificate jar.
+func (c *hubConn) listCerts() ([]types.OperatorCertItem, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorCertList, true, nil)
+	if err != nil || !ok {
+		return nil, fmt.Errorf("cert-list request failed (ok=%v): %v", ok, err)
+	}
+	var list types.OperatorCertList
+	if uErr := json.Unmarshal(reply, &list); uErr != nil {
+		return nil, fmt.Errorf("failed to decode cert list: %w", uErr)
+	}
+	return list.Certs, nil
+}
+
+// newCert asks the hub to mint a new jar entry and returns it.
+func (c *hubConn) newCert() (types.OperatorCertItem, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorCertNew, true, nil)
+	if err != nil || !ok {
+		return types.OperatorCertItem{}, fmt.Errorf("cert-new request failed (ok=%v): %v", ok, err)
+	}
+	var item types.OperatorCertItem
+	if uErr := json.Unmarshal(reply, &item); uErr != nil {
+		return types.OperatorCertItem{}, fmt.Errorf("failed to decode new cert: %w", uErr)
+	}
+	return item, nil
+}
+
+// removeCert asks the hub to drop the jar entry with the given ID.
+func (c *hubConn) removeCert(id int64) error {
+	payload, mErr := json.Marshal(types.OperatorCertRemoveReq{ID: id})
+	if mErr != nil {
+		return mErr
+	}
+	ok, _, err := c.sshConn.SendRequest(conf.SSHRequestOperatorCertRemove, true, payload)
+	if err != nil || !ok {
+		return fmt.Errorf("cert-remove request failed (ok=%v): %v", ok, err)
+	}
+	return nil
+}
+
+// dumpCA pulls the hub CA certificate and private key in PEM.
+func (c *hubConn) dumpCA() (types.OperatorCAResp, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorCADump, true, nil)
+	if err != nil || !ok {
+		return types.OperatorCAResp{}, fmt.Errorf("ca-dump request failed (ok=%v): %v", ok, err)
+	}
+	var resp types.OperatorCAResp
+	if uErr := json.Unmarshal(reply, &resp); uErr != nil {
+		return types.OperatorCAResp{}, fmt.Errorf("failed to decode CA response: %w", uErr)
+	}
+	return resp, nil
+}
+
 func (c *hubConn) close() {
 	c.closeOnce.Do(func() {
 		if c.closeFn != nil {

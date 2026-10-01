@@ -78,6 +78,14 @@ func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, 
 			s.replyJSON(req, types.OperatorSessionList{Sessions: s.buildOperatorSessionList()}, remoteAddr)
 		case conf.SSHRequestOperatorRelayRequest:
 			s.handleOperatorRelayRequest(req, opConn, remoteAddr)
+		case conf.SSHRequestOperatorCertList:
+			s.replyJSON(req, s.buildOperatorCertList(), remoteAddr)
+		case conf.SSHRequestOperatorCertNew:
+			s.handleOperatorCertNew(req, remoteAddr)
+		case conf.SSHRequestOperatorCertRemove:
+			s.handleOperatorCertRemove(req, remoteAddr)
+		case conf.SSHRequestOperatorCADump:
+			s.replyJSON(req, s.buildOperatorCAResp(), remoteAddr)
 		case conf.SSHRequestKeepAlive:
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -135,6 +143,97 @@ func (s *server) buildOperatorSessionList() []types.OperatorSessionInfo {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	return list
+}
+
+// buildOperatorCertList returns a snapshot of the hub's client-certificate
+// jar, sorted by ID, including private-key material so the operator can save
+// it locally.
+func (s *server) buildOperatorCertList() types.OperatorCertList {
+	out := types.OperatorCertList{Certs: []types.OperatorCertItem{}}
+	if s.certTrack == nil {
+		return out
+	}
+	s.certTrackMutex.Lock()
+	defer s.certTrackMutex.Unlock()
+	ids := make([]int64, 0, len(s.certTrack.Certs))
+	for id := range s.certTrack.Certs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		kp := s.certTrack.Certs[id]
+		out.Certs = append(out.Certs, types.OperatorCertItem{
+			ID:          id,
+			FingerPrint: kp.FingerPrint,
+			PrivateKey:  kp.PrivateKey,
+		})
+	}
+	return out
+}
+
+// handleOperatorCertNew mints a new jar entry on the hub and returns its ID,
+// fingerprint and private key to the operator.
+func (s *server) handleOperatorCertNew(req *ssh.Request, remoteAddr string) {
+	kp, err := s.newCertItem()
+	if err != nil {
+		s.ErrorWith("Operator cert-new failed",
+			slog.F("remote_addr", remoteAddr), slog.F("err", err))
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	// Resolve the new entry's ID by fingerprint so a concurrent add cannot
+	// misattribute it.
+	var id int64
+	s.certTrackMutex.Lock()
+	for cid, c := range s.certTrack.Certs {
+		if c.FingerPrint == kp.FingerPrint {
+			id = cid
+			break
+		}
+	}
+	s.certTrackMutex.Unlock()
+	s.replyJSON(req, types.OperatorCertItem{
+		ID:          id,
+		FingerPrint: kp.FingerPrint,
+		PrivateKey:  kp.PrivateKey,
+	}, remoteAddr)
+}
+
+// handleOperatorCertRemove drops a jar entry named by the operator and
+// acknowledges with an empty reply.
+func (s *server) handleOperatorCertRemove(req *ssh.Request, remoteAddr string) {
+	var rm types.OperatorCertRemoveReq
+	if uErr := json.Unmarshal(req.Payload, &rm); uErr != nil || rm.ID <= 0 {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	if err := s.dropCertItem(rm.ID); err != nil {
+		s.ErrorWith("Operator cert-remove failed",
+			slog.F("remote_addr", remoteAddr), slog.F("cert_id", rm.ID), slog.F("err", err))
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	if req.WantReply {
+		_ = req.Reply(true, nil)
+	}
+}
+
+// buildOperatorCAResp returns the hub CA material in PEM, or an empty response
+// when the hub has no CA.
+func (s *server) buildOperatorCAResp() types.OperatorCAResp {
+	if s.CertificateAuthority == nil {
+		return types.OperatorCAResp{}
+	}
+	return types.OperatorCAResp{
+		CertPEM: s.CertificateAuthority.CertPEM,
+		KeyPEM:  s.CertificateAuthority.KeyPEM,
+	}
 }
 
 // handleOperatorRelayRequest forwards a connection-level request to a target

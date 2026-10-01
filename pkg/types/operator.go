@@ -43,3 +43,30 @@ type OperatorRelayRequestMsg struct {
 	ReqType  string `json:"req_type"`
 	Payload  []byte `json:"payload,omitempty"`
 }
+
+// OperatorCertItem is a single client-certificate jar entry projected to an
+// operator. Key material is included so the operator can save it locally; the
+// hub does not write it to its own disk on an operator's behalf.
+type OperatorCertItem struct {
+	ID          int64  `json:"id"`
+	FingerPrint string `json:"fingerprint"`
+	PrivateKey  string `json:"private_key,omitempty"`
+}
+
+// OperatorCertList is the reply payload to an operator-cert-list request.
+type OperatorCertList struct {
+	Certs []OperatorCertItem `json:"certs"`
+}
+
+// OperatorCertRemoveReq is the request payload to an operator-cert-remove
+// request, naming the jar entry to drop.
+type OperatorCertRemoveReq struct {
+	ID int64 `json:"id"`
+}
+
+// OperatorCAResp is the reply payload to an operator-ca-dump request. It carries
+// the hub CA material in PEM so the operator can trust or save it locally.
+type OperatorCAResp struct {
+	CertPEM []byte `json:"cert_pem,omitempty"`
+	KeyPEM  []byte `json:"key_pem,omitempty"`
+}
