@@ -58,6 +58,9 @@ const (
 	SSHRequestOperatorCertNew    = "operator-cert-new"
 	SSHRequestOperatorCertRemove = "operator-cert-remove"
 	SSHRequestOperatorCADump     = "operator-ca-dump"
+	// Operator host-registry read request (operator -> hub).
+	//   list reply -> types.OperatorRegistryList
+	SSHRequestOperatorRegistryList = "operator-registry-list"
 )
 
 // Forwarding Protocols

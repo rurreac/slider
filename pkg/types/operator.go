@@ -70,3 +70,25 @@ type OperatorCAResp struct {
 	CertPEM []byte `json:"cert_pem,omitempty"`
 	KeyPEM  []byte `json:"key_pem,omitempty"`
 }
+
+// OperatorHostInfo is a host-registry entry projected to an operator. It is a
+// read-only view of a host the hub has tracked.
+type OperatorHostInfo struct {
+	HostID    string `json:"host_id"`
+	Online    bool   `json:"online"`
+	System    string `json:"system,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	User      string `json:"user,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
+	CertID    int64  `json:"cert_id,omitempty"`
+	SessionID int64  `json:"session_id,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"` // RFC3339
+}
+
+// OperatorRegistryList is the reply payload to an operator-registry-list request.
+// Enabled reports whether the hub has a host registry at all, so the operator can
+// distinguish an empty catalog from a disabled one.
+type OperatorRegistryList struct {
+	Enabled bool               `json:"enabled"`
+	Hosts   []OperatorHostInfo `json:"hosts"`
+}

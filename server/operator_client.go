@@ -191,6 +191,19 @@ func (c *hubConn) dumpCA() (types.OperatorCAResp, error) {
 	return resp, nil
 }
 
+// listHosts pulls the hub's host registry.
+func (c *hubConn) listHosts() (types.OperatorRegistryList, error) {
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorRegistryList, true, nil)
+	if err != nil || !ok {
+		return types.OperatorRegistryList{}, fmt.Errorf("registry-list request failed (ok=%v): %v", ok, err)
+	}
+	var list types.OperatorRegistryList
+	if uErr := json.Unmarshal(reply, &list); uErr != nil {
+		return types.OperatorRegistryList{}, fmt.Errorf("failed to decode registry list: %w", uErr)
+	}
+	return list, nil
+}
+
 func (c *hubConn) close() {
 	c.closeOnce.Do(func() {
 		if c.closeFn != nil {

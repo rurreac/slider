@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"slider/pkg/conf"
 	"slider/pkg/listener"
@@ -86,6 +88,8 @@ func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, 
 			s.handleOperatorCertRemove(req, remoteAddr)
 		case conf.SSHRequestOperatorCADump:
 			s.replyJSON(req, s.buildOperatorCAResp(), remoteAddr)
+		case conf.SSHRequestOperatorRegistryList:
+			s.replyJSON(req, s.buildOperatorRegistryList(), remoteAddr)
 		case conf.SSHRequestKeepAlive:
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -145,6 +149,33 @@ func (s *server) buildOperatorSessionList() []types.OperatorSessionInfo {
 	return list
 }
 
+// buildOperatorRegistryList returns a read-only snapshot of the hub's host
+// registry, refreshed from live sessions first. Enabled is false when the hub
+// has no registry, so the operator can report that accurately.
+func (s *server) buildOperatorRegistryList() types.OperatorRegistryList {
+	out := types.OperatorRegistryList{Hosts: []types.OperatorHostInfo{}}
+	if s.registry == nil {
+		return out
+	}
+	out.Enabled = true
+	// Refresh connectivity so the snapshot reflects current online/offline state.
+	s.reconcileRegistry(false)
+	for _, e := range s.registry.list() {
+		out.Hosts = append(out.Hosts, types.OperatorHostInfo{
+			HostID:    e.HostID,
+			Online:    e.Online,
+			System:    e.Info.System,
+			Arch:      e.Info.Arch,
+			User:      e.Info.User,
+			Hostname:  e.Info.Hostname,
+			CertID:    e.CertID,
+			SessionID: e.SessionID,
+			LastSeen:  e.LastSeen.Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
 // buildOperatorCertList returns a snapshot of the hub's client-certificate
 // jar, sorted by ID, including private-key material so the operator can save
 // it locally.
@@ -159,7 +190,7 @@ func (s *server) buildOperatorCertList() types.OperatorCertList {
 	for id := range s.certTrack.Certs {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	for _, id := range ids {
 		kp := s.certTrack.Certs[id]
 		out.Certs = append(out.Certs, types.OperatorCertItem{

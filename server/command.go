@@ -101,9 +101,7 @@ func (s *server) initRegistry() {
 	s.commandRegistry.Register(&DetachCommand{})
 	s.commandRegistry.Register(&HubsCommand{})
 	s.commandRegistry.Register(&CertsCommand{})
-	if s.registryOn {
-		s.commandRegistry.Register(&RegistryCommand{})
-	}
+	s.commandRegistry.Register(&RegistryCommand{})
 }
 
 // Get retrieves a command by name
