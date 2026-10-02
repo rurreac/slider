@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 
 	"slider/pkg/conf"
@@ -41,11 +42,14 @@ type hubConn struct {
 // verifying the hub's SSH host key against the expected fingerprint. The
 // admin endpoint is a plain WebSocket upgrade (no slider proto negotiation).
 //
+// customDNS, when set, resolves the hub hostname through that DNS server and
+// dials the resulting IP, mirroring the "connect" command.
+//
 // tlsConfig controls the "wss" transport: when non-nil it is used as-is,
 // which lets the operator verify the hub certificate against a CA and, for a
 // hub that enforces mTLS, present a client certificate. When nil, TLS
 // verification is skipped (the SSH fingerprint still authenticates the hub).
-func dialHub(rawURL, fingerprint string, tlsConfig *tls.Config) (*hubConn, error) {
+func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hubConn, error) {
 	u, err := listener.ResolveURL(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid hub URL: %w", err)
@@ -60,15 +64,31 @@ func dialHub(rawURL, fingerprint string, tlsConfig *tls.Config) (*hubConn, error
 		return nil, fmt.Errorf("a hub fingerprint is required (see the hub startup logs)")
 	}
 
+	// Resolve the hub host through a custom DNS server when requested, dialing
+	// the IP directly while keeping the original hostname for TLS verification.
+	dialURL := wsURL.String()
+	if customDNS != "" {
+		ip, rErr := conf.CustomResolver(customDNS, u.Hostname())
+		if rErr != nil {
+			return nil, fmt.Errorf("failed to resolve hub host %q: %w", u.Hostname(), rErr)
+		}
+		dialURL = strings.Replace(wsURL.String(), u.Hostname(), ip, 1)
+	}
+
 	dialer := *listener.DefaultWebSocketDialer
 	if wsURL.Scheme == "wss" {
 		if tlsConfig != nil {
+			// Pin verification to the hostname so it still works when the host
+			// was rewritten to an IP by the custom DNS resolver above.
+			if tlsConfig.ServerName == "" {
+				tlsConfig.ServerName = u.Hostname()
+			}
 			dialer.TLSClientConfig = tlsConfig
 		} else {
 			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		}
 	}
-	wsConn, _, dErr := dialer.Dial(wsURL.String(), nil)
+	wsConn, _, dErr := dialer.Dial(dialURL, nil)
 	if dErr != nil {
 		return nil, fmt.Errorf("failed to connect to hub: %w", dErr)
 	}

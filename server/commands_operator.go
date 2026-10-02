@@ -41,6 +41,7 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	flags := pflag.NewFlagSet(attachCmd, pflag.ContinueOnError)
 	flags.SetOutput(ui.Writer())
 	fingerprint := flags.StringP("fingerprint", "f", "", "Hub fingerprint (from its startup logs)")
+	dns := flags.StringP("dns", "d", "", "Use custom DNS resolver")
 	tlsCA := flags.String("tls-ca", "", "CA PEM to verify the hub TLS certificate")
 	tlsCert := flags.String("tls-cert", "", "TLS client certificate to present to the hub (mTLS)")
 	tlsKey := flags.String("tls-key", "", "TLS client key for --tls-cert (mTLS)")
@@ -72,7 +73,7 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	url := flags.Args()[0]
 	ui.PrintInfo("Attaching to hub %s", url)
 
-	hub, err := dialHub(url, *fingerprint, tlsConfig)
+	hub, err := dialHub(url, *fingerprint, *dns, tlsConfig)
 	if err != nil {
 		return err
 	}
