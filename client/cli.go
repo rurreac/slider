@@ -36,6 +36,7 @@ func NewCommand() *cobra.Command {
 		listenerCA    string
 		clientTlsCert string
 		clientTlsKey  string
+		clientTlsCA   string
 		jsonLog       bool
 		callerLog     bool
 	)
@@ -95,6 +96,7 @@ to the defined Slider Server.`,
 				ListenerCA:    listenerCA,
 				ClientTlsCert: clientTlsCert,
 				ClientTlsKey:  clientTlsKey,
+				ClientTlsCA:   clientTlsCA,
 				JsonLog:       jsonLog,
 				CallerLog:     callerLog,
 			}
@@ -134,6 +136,7 @@ to the defined Slider Server.`,
 	cmd.Flags().StringVar(&listenerCA, "listener-ca", "", "CA for verifying server certificates (mTLS)")
 	cmd.Flags().StringVar(&clientTlsCert, "tls-cert", "", "TLS client Certificate")
 	cmd.Flags().StringVar(&clientTlsKey, "tls-key", "", "TLS client Key")
+	cmd.Flags().StringVar(&clientTlsCA, "tls-ca", "", "CA PEM to verify the Server TLS certificate")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
 	if conf.Version == "development" {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
@@ -146,6 +149,7 @@ to the defined Slider Server.`,
 	cmd.MarkFlagsMutuallyExclusive("listener", "retry")
 	cmd.MarkFlagsMutuallyExclusive("listener", "tls-cert")
 	cmd.MarkFlagsMutuallyExclusive("listener", "tls-key")
+	cmd.MarkFlagsMutuallyExclusive("listener", "tls-ca")
 
 	// Mark flag dependencies
 	cmd.MarkFlagsRequiredTogether("listener-cert", "listener-key")

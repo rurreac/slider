@@ -44,6 +44,7 @@ type Config struct {
 	ListenerCA    string
 	ClientTlsCert string
 	ClientTlsKey  string
+	ClientTlsCA   string
 	JsonLog       bool
 	CallerLog     bool
 	ServerURL     string
@@ -214,19 +215,39 @@ func RunClient(cfg *Config) {
 		}
 
 		c.serverURL = su
-		c.wsConfig = listener.DefaultWebSocketDialer
+		// Give this client its own dialer and TLS config instead of mutating
+		// the shared global DefaultWebSocketDialer.
+		dialer := *listener.DefaultWebSocketDialer
+		c.wsConfig = &dialer
+
+		tlsConfig := &tls.Config{}
+		if cfg.ClientTlsCA != "" {
+			caPem, rfErr := os.ReadFile(cfg.ClientTlsCA)
+			if rfErr != nil {
+				c.Logger.FatalWith("Failed to read CA file",
+					slog.F("ca", cfg.ClientTlsCA),
+					slog.F("err", rfErr))
+			}
+			if len(caPem) == 0 {
+				c.Logger.Fatalf("CA file is empty")
+			}
+			tlsConfig = scrypt.GetTLSServerVerifiedConfig(caPem)
+		}
+
 		if cfg.ClientTlsCert != "" && cfg.ClientTlsKey != "" {
 			tlsCert, lErr := tls.LoadX509KeyPair(cfg.ClientTlsCert, cfg.ClientTlsKey)
 			if lErr != nil {
 				c.Logger.FatalWith("Failed to load TLS certificate",
 					slog.F("err", lErr))
 			}
-			c.wsConfig.TLSClientConfig = &tls.Config{Certificates: []tls.Certificate{tlsCert}}
+			tlsConfig.Certificates = []tls.Certificate{tlsCert}
 		} else if cfg.ClientTlsCert != "" || cfg.ClientTlsKey != "" {
 			c.Logger.FatalWith("Client TLS certificate or key provided but not both",
 				slog.F("cert", cfg.ClientTlsCert),
 				slog.F("key", cfg.ClientTlsKey))
 		}
+
+		c.wsConfig.TLSClientConfig = tlsConfig
 
 		// Main connection loop
 		for loop := true; loop; {

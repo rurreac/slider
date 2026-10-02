@@ -86,7 +86,15 @@ func (c *client) startConnection(customDNS string) {
 	}
 
 	if wsURL.Scheme == "wss" {
-		c.wsConfig.TLSClientConfig.InsecureSkipVerify = true
+		// Verify the server against the provided CA when one was supplied;
+		// otherwise fall back to skipping verification (previous behavior).
+		if c.wsConfig.TLSClientConfig.RootCAs == nil {
+			c.wsConfig.TLSClientConfig.InsecureSkipVerify = true
+		} else if c.wsConfig.TLSClientConfig.ServerName == "" {
+			// Pin verification to the hostname so it still works when the host
+			// was rewritten to an IP by the custom DNS resolver above.
+			c.wsConfig.TLSClientConfig.ServerName = c.serverURL.Hostname()
+		}
 	}
 
 	wsConn, _, cErr := c.wsConfig.DialContext(context.Background(), wsURLStr, c.httpHeaders)
