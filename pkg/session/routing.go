@@ -87,10 +87,12 @@ func (s *BidirectionalSession) RouteChannel(nc ssh.NewChannel, channelType strin
 		err = s.HandleInitSize(nc)
 
 	case conf.SSHChannelSliderRelay:
-		if s.router != nil && s.applicationServer != nil {
-			err = s.router.Route(nc, s, s.applicationServer)
+		// Only server-side sessions carry hooks able to materialize a new
+		// session over the relayed channel.
+		if s.serverHooks != nil {
+			err = s.serverHooks.AcceptRelayChannel(nc, s.sessionID)
 		} else {
-			s.rejectChannel(nc, channelType, "relay channels only supported with application router/server")
+			s.rejectChannel(nc, channelType, "relay channels only supported by servers")
 			return nil
 		}
 
@@ -312,22 +314,14 @@ func (s *BidirectionalSession) HandleSocks(nc ssh.NewChannel) error {
 	return nil
 }
 
-// forwardedRelayer is implemented by an application server (a hub) that wants to
-// relay an agent-initiated forwarded channel to the operator that owns it,
-// instead of handling it locally. It returns true when it has claimed the
-// channel.
-type forwardedRelayer interface {
-	RelayForwardedChannel(nc ssh.NewChannel) bool
-}
-
 // relayForwardedIfOwned offers an agent-initiated forwarded channel to the
-// application server for hub relay. It returns true only when the server claims
+// owning server for hub relay. It returns true only when the server claims
 // it; otherwise the caller handles the channel locally as before.
 func (s *BidirectionalSession) relayForwardedIfOwned(nc ssh.NewChannel) bool {
-	if r, ok := s.applicationServer.(forwardedRelayer); ok {
-		return r.RelayForwardedChannel(nc)
+	if s.serverHooks == nil {
+		return false
 	}
-	return false
+	return s.serverHooks.RelayForwardedChannel(nc)
 }
 
 // HandleForwardedTCPIP handles forwarded-tcpip channels (reverse port forwarding)

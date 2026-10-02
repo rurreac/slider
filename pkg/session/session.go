@@ -40,7 +40,6 @@ type BidirectionalSession struct {
 	// Session State
 	localInterpreter *interpreter.Interpreter // Host system info for local process execution
 	peerBaseInfo     interpreter.BaseInfo     // Remote system info received from peer
-	peerIdentity     string                   // Peer server identity (fingerprint:port) for loop detection
 	initTermSize     types.TermDimensions
 	isListener       bool  // Whether this session is to/from a listener client
 	useAltShell      bool  // Whether to use the alternate shell for execution
@@ -68,11 +67,9 @@ type BidirectionalSession struct {
 	sshInstance   *instance.Config
 	shellInstance *instance.Config
 
-	// Application Extensions
-	// Router handles application-specific channels (e.g., slider-relay)
-	router ApplicationRouter
-	// ApplicationServer provides access to server-level operations
-	applicationServer ApplicationServer
+	// Server Hooks
+	// Set only on server-side sessions; see ServerHooks.
+	serverHooks ServerHooks
 
 	// SFTP State
 	sftpHistory    *CustomHistory // Save history within the session
@@ -137,30 +134,11 @@ func (s *BidirectionalSession) SetIsListener(isListener bool) {
 	s.isListener = isListener
 }
 
-// SetRouter sets the channel router for application-specific channels
-func (s *BidirectionalSession) SetRouter(router ApplicationRouter) {
+// SetServerHooks installs the owning server's hooks on a server-side session
+func (s *BidirectionalSession) SetServerHooks(hooks ServerHooks) {
 	s.sessionMutex.Lock()
-	s.router = router
+	s.serverHooks = hooks
 	s.sessionMutex.Unlock()
-}
-
-// GetRouter returns the channel router
-func (s *BidirectionalSession) GetRouter() ApplicationRouter {
-	return s.router
-}
-
-// SetApplicationServer sets the application server for channel/request delegation
-func (s *BidirectionalSession) SetApplicationServer(server ApplicationServer) {
-	s.sessionMutex.Lock()
-	s.applicationServer = server
-	s.sessionMutex.Unlock()
-}
-
-// GetApplicationServer returns the application server
-func (s *BidirectionalSession) GetApplicationServer() ApplicationServer {
-	s.sessionMutex.Lock()
-	defer s.sessionMutex.Unlock()
-	return s.applicationServer
 }
 
 // GetSSHConn returns the SSH connection (abstracted)
@@ -236,16 +214,6 @@ func (s *BidirectionalSession) SetPeerInfo(baseInfo interpreter.BaseInfo) {
 // GetLocalInterpreter returns the host (local) interpreter info
 func (s *BidirectionalSession) GetLocalInterpreter() *interpreter.Interpreter {
 	return s.localInterpreter
-}
-
-// GetPeerIdentity returns the peer server's identity (fingerprint:port)
-func (s *BidirectionalSession) GetPeerIdentity() string {
-	return s.peerIdentity
-}
-
-// SetPeerIdentity sets the peer server's identity (fingerprint:port)
-func (s *BidirectionalSession) SetPeerIdentity(identity string) {
-	s.peerIdentity = identity
 }
 
 // SetInitTermSize sets the initial terminal size

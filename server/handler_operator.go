@@ -414,8 +414,8 @@ func (s *server) dropReverseForwardsForConn(opConn ssh.Conn) {
 // RelayForwardedChannel relays an agent-initiated forwarded channel (reverse
 // forward) back to the operator that owns it, identified by the Origin token the
 // agent echoed. It returns true when it claims the channel; false leaves it for
-// local handling (e.g. a direct, non-operator forward). Implements the session's
-// forwardedRelayer hook.
+// local handling (e.g. a direct, non-operator forward). Implements
+// session.ServerHooks.
 func (s *server) RelayForwardedChannel(nc ssh.NewChannel) bool {
 	var msg types.CustomTcpIpChannelMsg
 	if uErr := json.Unmarshal(nc.ExtraData(), &msg); uErr != nil || msg.Origin == "" {

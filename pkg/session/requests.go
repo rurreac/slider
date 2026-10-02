@@ -364,30 +364,23 @@ func (s *BidirectionalSession) handleClientInfo(req *ssh.Request) {
 
 	// Store session info from peer
 	s.SetPeerInfo(ci.BaseInfo)
-	// Store peer's identity if provided
-	if ci.Identity != "" {
-		s.SetPeerIdentity(ci.Identity)
-	}
 
-	// Reply with server info for identification
-	if s.applicationServer != nil {
-		// Get server info from application server
-		if serverInfo := s.applicationServer.GetServerInterpreter(); serverInfo != nil {
-			replyInfo := &interpreter.Info{
-				BaseInfo: serverInfo.BaseInfo,
-				Identity: s.applicationServer.GetServerIdentity(), // Include our identity
-			}
-			interpreterPayload, jErr := json.Marshal(replyInfo)
-			if jErr != nil {
-				s.logger.DErrorWith("Error marshaling Server Info",
-					slog.F("session_id", s.sessionID),
-					slog.F("err", jErr))
-				_ = s.ReplyConnRequest(req, true, nil)
-			} else {
-				_ = s.ReplyConnRequest(req, true, interpreterPayload)
-			}
-			return
+	// Reply with our own info for identification. Only operator (server-side)
+	// sessions identify themselves; agent sessions answer with an empty payload.
+	if s.role.IsOperator() && s.localInterpreter != nil {
+		replyInfo := &interpreter.Info{
+			BaseInfo: s.localInterpreter.BaseInfo,
 		}
+		interpreterPayload, jErr := json.Marshal(replyInfo)
+		if jErr != nil {
+			s.logger.DErrorWith("Error marshaling Server Info",
+				slog.F("session_id", s.sessionID),
+				slog.F("err", jErr))
+			_ = s.ReplyConnRequest(req, true, nil)
+		} else {
+			_ = s.ReplyConnRequest(req, true, interpreterPayload)
+		}
+		return
 	}
 	_ = s.ReplyConnRequest(req, true, nil)
 }

@@ -11,10 +11,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"slider/pkg/conf"
 	"slider/pkg/instance/socks"
 	"slider/pkg/interpreter"
-	"slider/pkg/remote"
 	"slider/pkg/sconn"
 	"slider/pkg/scrypt"
 	"slider/pkg/session"
@@ -168,19 +166,12 @@ func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
 	// Handle Keep Alive
 	go biSession.KeepAlive(s.keepalive)
 
-	// Inject application server BEFORE starting request handlers
-	// This ensures handleClientInfo has access to server interpreter for reply
-	biSession.SetApplicationServer(s)
-
-	// Create and configure application router
-	appRouter := remote.NewRouter(s.Logger)
-	// Register handlers available to ALL sessions
-	appRouter.RegisterHandler(conf.SSHChannelSliderRelay, s.RelayChannelHandler)
-	biSession.SetRouter(appRouter)
+	// Install server hooks BEFORE starting channel handlers so relay and
+	// operator-forwarded channels can be handed back to the server.
+	biSession.SetServerHooks(s)
 
 	// Use centralized channel routing
-	// Session handles all standard SSH protocol channels (shell, exec, sftp, etc.)
-	// Application-specific channels (slider-connect) are delegated to injected router
+	// Session handles all SSH protocol channels (shell, exec, sftp, relay, etc.)
 	go biSession.HandleIncomingChannels(newChan)
 
 	// Use centralized request handling
@@ -224,7 +215,6 @@ func (s *server) GetInterpreter() *interpreter.Interpreter {
 
 // GetSession retrieves a local session by ID. Hub sessions are resolved
 // separately via resolveSessionByHub (with a hub handle).
-// Implements session.ApplicationServer interface
 func (s *server) GetSession(id int) (*session.BidirectionalSession, error) {
 	s.sessionTrackMutex.Lock()
 	defer s.sessionTrackMutex.Unlock()
@@ -237,7 +227,6 @@ func (s *server) GetSession(id int) (*session.BidirectionalSession, error) {
 }
 
 // GetAllSessions returns all local sessions sorted by ID
-// Implements session.Registry interface
 func (s *server) GetAllSessions() []*session.BidirectionalSession {
 	s.sessionTrackMutex.Lock()
 	sessions := make([]*session.BidirectionalSession, 0, len(s.sessionTrack.Sessions))
@@ -252,24 +241,6 @@ func (s *server) GetAllSessions() []*session.BidirectionalSession {
 	})
 
 	return sessions
-}
-
-// GetServerInterpreter returns the server's interpreter information
-// Implements session.ServerInfo interface
-func (s *server) GetServerInterpreter() *interpreter.Interpreter {
-	return s.serverInterpreter
-}
-
-// GetServerIdentity returns a unique identifier for loop detection (fingerprint:port)
-// Implements session.ServerInfo interface
-func (s *server) GetServerIdentity() string {
-	return fmt.Sprintf("%s:%d", s.fingerprint, s.port)
-}
-
-// GetFingerprint returns the server's fingerprint for session stamping
-// Implements session.ServerInfo interface
-func (s *server) GetFingerprint() string {
-	return s.fingerprint
 }
 
 // dropWebSocketSession removes a session from tracking

@@ -65,31 +65,23 @@ type certInfo struct {
 	id          int64
 }
 
-// Interfaces for Application Extensions
+// ServerHooks is implemented by the server that owns a server-side session.
+//
+// It covers the only two operations a session must hand back to its owner:
+// both need server-owned state (the session registry and SSH config, or the
+// operator forward table) that this package cannot import without a cycle.
+// Client-side sessions have no hooks and reject or handle locally instead.
+type ServerHooks interface {
+	// AcceptRelayChannel accepts a "slider-relay" channel opened by a relay
+	// agent and starts a brand-new server session over it. parentSessionID is
+	// the session that tunneled the connection (network path tracking).
+	AcceptRelayChannel(nc ssh.NewChannel, parentSessionID int64) error
 
-// Registry provides access to the server's session registry
-type Registry interface {
-	// GetSession retrieves a session by ID from the server's registry
-	GetSession(id int) (*BidirectionalSession, error)
-	// GetAllSessions returns all sessions from the server's registry
-	GetAllSessions() []*BidirectionalSession
-}
-
-// ServerInfo provides server-level metadata
-type ServerInfo interface {
-	// GetServerInterpreter returns the server's interpreter information
-	GetServerInterpreter() *interpreter.Interpreter
-	// GetServerIdentity returns a unique identifier for loop detection (fingerprint:port)
-	GetServerIdentity() string
-	// GetFingerprint returns the server's fingerprint for session stamping
-	GetFingerprint() string
-}
-
-// ApplicationServer combines all server capabilities needed by sessions
-// This allows session to delegate to server logic without creating a circular dependency.
-type ApplicationServer interface {
-	Registry
-	ServerInfo
+	// RelayForwardedChannel offers an agent-initiated forwarded channel
+	// (reverse forward) to the server. A hub claims it and proxies it to the
+	// operator that owns the forward, returning true. Returning false leaves
+	// the channel to be handled locally by the session.
+	RelayForwardedChannel(nc ssh.NewChannel) bool
 }
 
 // Session interface for use by remote handlers
@@ -109,12 +101,4 @@ type Session interface {
 	RemoveReversePortForward(port uint32) error
 	GetReversePortForwards() map[uint32]*RevPortControl
 	RouteChannel(nc ssh.NewChannel, channelType string) error
-}
-
-// ApplicationRouter handles application-specific channel types (e.g., slider-connect)
-// This interface allows session to delegate to application logic without circular dependencies
-type ApplicationRouter interface {
-	// Route handles an incoming channel using application-specific logic
-	// It receives the channel, the session, and the server for context
-	Route(nc ssh.NewChannel, sess Session, srv ApplicationServer) error
 }

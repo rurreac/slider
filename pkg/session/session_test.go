@@ -4,69 +4,63 @@ import (
 	"errors"
 	"testing"
 
+	"slider/pkg/conf"
 	"slider/pkg/interpreter"
 	"slider/pkg/slog"
+
+	"golang.org/x/crypto/ssh"
 )
 
-// Mock ApplicationServer for Testing
+// Mock ServerHooks for Testing
 
-// MockApplicationServer provides a testable implementation of ApplicationServer
-type MockApplicationServer struct {
-	sessions    []*BidirectionalSession
-	fingerprint string
-	identity    string
-	interpreter *interpreter.Interpreter
+// MockServerHooks provides a testable implementation of ServerHooks
+type MockServerHooks struct {
+	// ClaimForwarded controls what RelayForwardedChannel answers
+	ClaimForwarded bool
+	// RelayErr is returned by AcceptRelayChannel
+	RelayErr error
 
 	// Track method calls for assertions
-	GetSessionCalls     []int
-	GetAllSessionsCalls int
+	AcceptRelayCalls    []int64
+	RelayForwardedCalls int
 }
 
-// NewMockApplicationServer creates a new mock with sensible defaults
-func NewMockApplicationServer() *MockApplicationServer {
-	return &MockApplicationServer{
-		sessions:    make([]*BidirectionalSession, 0),
-		fingerprint: "test-fingerprint",
-		identity:    "test-fingerprint:8080",
+// AcceptRelayChannel implements ServerHooks
+func (m *MockServerHooks) AcceptRelayChannel(nc ssh.NewChannel, parentSessionID int64) error {
+	m.AcceptRelayCalls = append(m.AcceptRelayCalls, parentSessionID)
+	if m.RelayErr != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, m.RelayErr.Error())
+		return m.RelayErr
 	}
+	return nil
 }
 
-// GetSession implements Registry
-func (m *MockApplicationServer) GetSession(id int) (*BidirectionalSession, error) {
-	m.GetSessionCalls = append(m.GetSessionCalls, id)
-	for _, sess := range m.sessions {
-		if sess.GetID() == int64(id) {
-			return sess, nil
-		}
-	}
-	return nil, errors.New("session not found")
+// RelayForwardedChannel implements ServerHooks
+func (m *MockServerHooks) RelayForwardedChannel(nc ssh.NewChannel) bool {
+	m.RelayForwardedCalls++
+	return m.ClaimForwarded
 }
 
-// GetAllSessions implements Registry
-func (m *MockApplicationServer) GetAllSessions() []*BidirectionalSession {
-	m.GetAllSessionsCalls++
-	return m.sessions
+// fakeNewChannel is a minimal ssh.NewChannel that records rejections
+type fakeNewChannel struct {
+	channelType  string
+	extraData    []byte
+	rejected     bool
+	rejectReason ssh.RejectionReason
 }
 
-// GetServerInterpreter implements ServerInfo
-func (m *MockApplicationServer) GetServerInterpreter() *interpreter.Interpreter {
-	return m.interpreter
+func (f *fakeNewChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) {
+	return nil, nil, errors.New("accept not supported in fake channel")
 }
 
-// GetServerIdentity implements ServerInfo
-func (m *MockApplicationServer) GetServerIdentity() string {
-	return m.identity
+func (f *fakeNewChannel) Reject(reason ssh.RejectionReason, _ string) error {
+	f.rejected = true
+	f.rejectReason = reason
+	return nil
 }
 
-// GetFingerprint implements ServerInfo
-func (m *MockApplicationServer) GetFingerprint() string {
-	return m.fingerprint
-}
-
-// AddSession adds a session to the mock
-func (m *MockApplicationServer) AddSession(sess *BidirectionalSession) {
-	m.sessions = append(m.sessions, sess)
-}
+func (f *fakeNewChannel) ChannelType() string { return f.channelType }
+func (f *fakeNewChannel) ExtraData() []byte   { return f.extraData }
 
 // Test Session Builder
 
@@ -102,9 +96,9 @@ func (b *SessionBuilder) WithPeerRole(role Role) *SessionBuilder {
 	return b
 }
 
-// WithApplicationServer injects the application server
-func (b *SessionBuilder) WithApplicationServer(srv ApplicationServer) *SessionBuilder {
-	b.session.applicationServer = srv
+// WithServerHooks installs server hooks on the session
+func (b *SessionBuilder) WithServerHooks(hooks ServerHooks) *SessionBuilder {
+	b.session.serverHooks = hooks
 	return b
 }
 
@@ -119,77 +113,15 @@ func (b *SessionBuilder) Build() *BidirectionalSession {
 	return b.session
 }
 
-// Example Tests
-
-func TestMockApplicationServer_GetSession(t *testing.T) {
-	// Create mock server
-	mock := NewMockApplicationServer()
-
-	// Add a test session
-	testSession := NewTestSession(42).Build()
-	mock.AddSession(testSession)
-
-	// Test GetSession
-	found, err := mock.GetSession(42)
-	if err != nil {
-		t.Fatalf("Expected to find session 42, got error: %v", err)
-	}
-	if found.GetID() != 42 {
-		t.Errorf("Expected session ID 42, got %d", found.GetID())
-	}
-
-	// Test GetSession with non-existent ID
-	_, err = mock.GetSession(999)
-	if err == nil {
-		t.Error("Expected error for non-existent session")
-	}
-
-	// Verify call tracking
-	if len(mock.GetSessionCalls) != 2 {
-		t.Errorf("Expected 2 GetSession calls, got %d", len(mock.GetSessionCalls))
-	}
-}
-
-func TestMockApplicationServer_GetAllSessions(t *testing.T) {
-	mock := NewMockApplicationServer()
-
-	// Add multiple sessions
-	mock.AddSession(NewTestSession(1).Build())
-	mock.AddSession(NewTestSession(2).Build())
-	mock.AddSession(NewTestSession(3).Build())
-
-	// Test GetAllSessions
-	sessions := mock.GetAllSessions()
-	if len(sessions) != 3 {
-		t.Errorf("Expected 3 sessions, got %d", len(sessions))
-	}
-
-	// Verify call tracking
-	if mock.GetAllSessionsCalls != 1 {
-		t.Errorf("Expected 1 GetAllSessions call, got %d", mock.GetAllSessionsCalls)
-	}
-}
-
-func TestMockApplicationServer_ServerInfo(t *testing.T) {
-	mock := NewMockApplicationServer()
-	mock.fingerprint = "abc123"
-	mock.identity = "abc123:9000"
-
-	if mock.GetFingerprint() != "abc123" {
-		t.Errorf("Expected fingerprint 'abc123', got '%s'", mock.GetFingerprint())
-	}
-	if mock.GetServerIdentity() != "abc123:9000" {
-		t.Errorf("Expected identity 'abc123:9000', got '%s'", mock.GetServerIdentity())
-	}
-}
+// Tests
 
 func TestSessionBuilder(t *testing.T) {
-	mock := NewMockApplicationServer()
+	hooks := &MockServerHooks{}
 
 	session := NewTestSession(100).
 		WithRole(AgentListener).
 		WithPeerRole(OperatorConnector).
-		WithApplicationServer(mock).
+		WithServerHooks(hooks).
 		Build()
 
 	if session.GetID() != 100 {
@@ -203,120 +135,75 @@ func TestSessionBuilder(t *testing.T) {
 	}
 }
 
-// TestHandleSliderSessions_LoopDetectionLogic tests loop detection logic
-// Note: We can't easily test the full handler because ssh.Request.Reply
-// requires a real SSH connection. This test validates the detection logic works.
-func TestHandleSliderSessions_LoopDetectionLogic(t *testing.T) {
-	mock := NewMockApplicationServer()
-	mock.identity = "server1:8080"
+// TestRouteChannel_RelayDelegatesToHooks verifies a slider-relay channel is
+// handed to the owning server with the session ID as parent.
+func TestRouteChannel_RelayDelegatesToHooks(t *testing.T) {
+	hooks := &MockServerHooks{}
+	session := NewTestSession(7).WithServerHooks(hooks).Build()
+	nc := &fakeNewChannel{channelType: conf.SSHChannelSliderRelay}
 
-	// Create session with mock server
-	session := NewTestSession(1).
-		WithRole(OperatorListener).
-		WithApplicationServer(mock).
-		Build()
-
-	// Verify the session can access server identity for loop detection
-	identity := session.applicationServer.GetServerIdentity()
-	if identity != "server1:8080" {
-		t.Errorf("Expected identity 'server1:8080', got '%s'", identity)
-	}
-
-	// Simulate loop detection logic (extracted from handler)
-	visited := []string{"other-server:9000", "server1:8080"}
-	detected := false
-	for _, v := range visited {
-		if v == identity {
-			detected = true
-			break
-		}
-	}
-	if !detected {
-		t.Error("Expected loop to be detected")
-	}
-}
-
-// TestSessionGathering_DataProviderPattern tests that the data provider pattern works
-func TestSessionGathering_DataProviderPattern(t *testing.T) {
-	mock := NewMockApplicationServer()
-	mock.identity = "server1:8080"
-	mock.fingerprint = "fp1"
-
-	// Add sessions to mock
-	session1 := NewTestSession(1).Build()
-	session2 := NewTestSession(2).
-		WithInterpreter(&interpreter.Interpreter{
-			BaseInfo: interpreter.BaseInfo{
-				User:     "testuser",
-				Hostname: "testhost",
-				System:   "linux",
-				Arch:     "amd64",
-			},
-		}).
-		Build()
-
-	mock.AddSession(session1)
-	mock.AddSession(session2)
-
-	// Create a session that would call GetAllSessions
-	requestingSession := NewTestSession(100).
-		WithRole(OperatorListener).
-		WithApplicationServer(mock).
-		Build()
-
-	// Verify the session can access all sessions via the interface
-	sessions := requestingSession.applicationServer.GetAllSessions()
-	if len(sessions) != 2 {
-		t.Errorf("Expected 2 sessions, got %d", len(sessions))
-	}
-
-	// Verify GetFingerprint works
-	fp := requestingSession.applicationServer.GetFingerprint()
-	if fp != "fp1" {
-		t.Errorf("Expected fingerprint 'fp1', got '%s'", fp)
-	}
-
-	// Verify call tracking
-	if mock.GetAllSessionsCalls != 1 {
-		t.Errorf("Expected 1 GetAllSessions call, got %d", mock.GetAllSessionsCalls)
-	}
-}
-
-// TestSessionLookup tests the GetSession data provider method
-func TestSessionLookup(t *testing.T) {
-	mock := NewMockApplicationServer()
-
-	// Add a session
-	session := NewTestSession(42).
-		WithInterpreter(&interpreter.Interpreter{
-			BaseInfo: interpreter.BaseInfo{
-				User:   "admin",
-				System: "darwin",
-			},
-		}).
-		Build()
-	mock.AddSession(session)
-
-	// Create a requesting session
-	requestingSession := NewTestSession(1).
-		WithApplicationServer(mock).
-		Build()
-
-	// Look up the session via the interface
-	found, err := requestingSession.applicationServer.GetSession(42)
-	if err != nil {
+	if err := session.RouteChannel(nc, nc.ChannelType()); err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-	if found.GetID() != 42 {
-		t.Errorf("Expected session ID 42, got %d", found.GetID())
+	if len(hooks.AcceptRelayCalls) != 1 || hooks.AcceptRelayCalls[0] != 7 {
+		t.Fatalf("Expected one AcceptRelayChannel call with parent 7, got %v", hooks.AcceptRelayCalls)
 	}
-	if found.GetPeerInfo().User != "admin" {
-		t.Errorf("Expected user 'admin', got '%s'", found.GetPeerInfo().User)
+	if nc.rejected {
+		t.Error("Channel should not have been rejected")
 	}
+}
 
-	// Try to look up non-existent session
-	_, err = requestingSession.applicationServer.GetSession(999)
-	if err == nil {
-		t.Error("Expected error for non-existent session")
+// TestRouteChannel_RelayWithoutHooksIsRejected verifies a session without server
+// hooks (client side) rejects slider-relay channels.
+func TestRouteChannel_RelayWithoutHooksIsRejected(t *testing.T) {
+	session := NewTestSession(1).Build()
+	nc := &fakeNewChannel{channelType: conf.SSHChannelSliderRelay}
+
+	if err := session.RouteChannel(nc, nc.ChannelType()); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if !nc.rejected {
+		t.Fatal("Expected channel to be rejected without server hooks")
+	}
+}
+
+// TestRouteChannel_RelayHookErrorIsReturned verifies hook errors propagate.
+func TestRouteChannel_RelayHookErrorIsReturned(t *testing.T) {
+	hooks := &MockServerHooks{RelayErr: errors.New("boom")}
+	session := NewTestSession(1).WithServerHooks(hooks).Build()
+	nc := &fakeNewChannel{channelType: conf.SSHChannelSliderRelay}
+
+	if err := session.RouteChannel(nc, nc.ChannelType()); err == nil {
+		t.Fatal("Expected hook error to be returned")
+	}
+}
+
+// TestRouteChannel_ForwardedClaimedByHooks verifies that when the owning server
+// claims a forwarded channel the session does not handle it locally.
+func TestRouteChannel_ForwardedClaimedByHooks(t *testing.T) {
+	for _, channelType := range []string{conf.SSHChannelForwardedTCPIP, conf.SSHChannelForwardedUDP} {
+		hooks := &MockServerHooks{ClaimForwarded: true}
+		session := NewTestSession(1).WithServerHooks(hooks).Build()
+		nc := &fakeNewChannel{channelType: channelType}
+
+		if err := session.RouteChannel(nc, nc.ChannelType()); err != nil {
+			t.Fatalf("%s: unexpected error: %v", channelType, err)
+		}
+		if hooks.RelayForwardedCalls != 1 {
+			t.Errorf("%s: expected one RelayForwardedChannel call, got %d", channelType, hooks.RelayForwardedCalls)
+		}
+		if nc.rejected {
+			t.Errorf("%s: claimed channel should not be rejected by the session", channelType)
+		}
+	}
+}
+
+// TestRelayForwardedIfOwned_NoHooks verifies the local fallback without hooks.
+func TestRelayForwardedIfOwned_NoHooks(t *testing.T) {
+	session := NewTestSession(1).Build()
+	nc := &fakeNewChannel{channelType: conf.SSHChannelForwardedTCPIP}
+
+	if session.relayForwardedIfOwned(nc) {
+		t.Fatal("Expected channel not to be claimed without server hooks")
 	}
 }

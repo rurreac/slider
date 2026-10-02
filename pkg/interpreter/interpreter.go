@@ -19,7 +19,6 @@ type BaseInfo struct {
 // Info contains the basic information a remote needs from the peer
 type Info struct {
 	BaseInfo
-	Identity string `json:"identity,omitempty"` // Server identity (fingerprint:port), optional
 }
 
 // Pty defines a platform-independent interface for PTY operations
