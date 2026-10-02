@@ -40,7 +40,12 @@ type hubConn struct {
 // dialHub opens an operator connection to a hub's admin endpoint,
 // verifying the hub's SSH host key against the expected fingerprint. The
 // admin endpoint is a plain WebSocket upgrade (no slider proto negotiation).
-func dialHub(rawURL, fingerprint string) (*hubConn, error) {
+//
+// tlsConfig controls the "wss" transport: when non-nil it is used as-is,
+// which lets the operator verify the hub certificate against a CA and, for a
+// hub that enforces mTLS, present a client certificate. When nil, TLS
+// verification is skipped (the SSH fingerprint still authenticates the hub).
+func dialHub(rawURL, fingerprint string, tlsConfig *tls.Config) (*hubConn, error) {
 	u, err := listener.ResolveURL(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid hub URL: %w", err)
@@ -57,7 +62,11 @@ func dialHub(rawURL, fingerprint string) (*hubConn, error) {
 
 	dialer := *listener.DefaultWebSocketDialer
 	if wsURL.Scheme == "wss" {
-		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		if tlsConfig != nil {
+			dialer.TLSClientConfig = tlsConfig
+		} else {
+			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		}
 	}
 	wsConn, _, dErr := dialer.Dial(wsURL.String(), nil)
 	if dErr != nil {

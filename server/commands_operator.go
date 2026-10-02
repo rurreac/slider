@@ -1,10 +1,14 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"text/tabwriter"
+
+	"slider/pkg/scrypt"
 
 	"github.com/spf13/pflag"
 )
@@ -37,6 +41,9 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	flags := pflag.NewFlagSet(attachCmd, pflag.ContinueOnError)
 	flags.SetOutput(ui.Writer())
 	fingerprint := flags.StringP("fingerprint", "f", "", "Hub fingerprint (from its startup logs)")
+	tlsCA := flags.String("tls-ca", "", "CA PEM to verify the hub TLS certificate")
+	tlsCert := flags.String("tls-cert", "", "TLS client certificate to present to the hub (mTLS)")
+	tlsKey := flags.String("tls-key", "", "TLS client key for --tls-cert (mTLS)")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", attachDesc)
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n\n", attachUsage)
@@ -57,10 +64,15 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 		return fmt.Errorf("a hub --fingerprint is required (see the hub startup logs)")
 	}
 
+	tlsConfig, tErr := buildOperatorTLSConfig(*tlsCA, *tlsCert, *tlsKey)
+	if tErr != nil {
+		return tErr
+	}
+
 	url := flags.Args()[0]
 	ui.PrintInfo("Attaching to hub %s", url)
 
-	hub, err := dialHub(url, *fingerprint)
+	hub, err := dialHub(url, *fingerprint, tlsConfig)
 	if err != nil {
 		return err
 	}
@@ -73,6 +85,45 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 	ui.PrintSuccess("Attached to hub %s (%d session(s)). Use \"sessions\" to list them.", hub.handle, count)
 	return nil
+}
+
+// buildOperatorTLSConfig turns the TLS flags into a *tls.Config for the "wss" transport.
+func buildOperatorTLSConfig(caPath, certPath, keyPath string) (*tls.Config, error) {
+	if certPath != "" && keyPath == "" {
+		return nil, fmt.Errorf("--tls-cert requires --tls-key")
+	}
+	if keyPath != "" && certPath == "" {
+		return nil, fmt.Errorf("--tls-key requires --tls-cert")
+	}
+	if caPath == "" && certPath == "" {
+		return nil, nil
+	}
+
+	var tlsConfig *tls.Config
+	if caPath != "" {
+		caPem, rErr := os.ReadFile(caPath)
+		if rErr != nil {
+			return nil, fmt.Errorf("failed to read CA file %q: %w", caPath, rErr)
+		}
+		if len(caPem) == 0 {
+			return nil, fmt.Errorf("CA file %q is empty", caPath)
+		}
+		tlsConfig = scrypt.GetTLSServerVerifiedConfig(caPem)
+	} else {
+		// A client certificate was provided without a CA. Still verify the hub,
+		// but against the system roots.
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	}
+
+	if certPath != "" {
+		cert, lErr := tls.LoadX509KeyPair(certPath, keyPath)
+		if lErr != nil {
+			return nil, fmt.Errorf("failed to load TLS client certificate: %w", lErr)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+
+	return tlsConfig, nil
 }
 
 // DetachCommand closes an attached hub connection.

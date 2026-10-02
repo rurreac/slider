@@ -364,3 +364,14 @@ func GetTLSClientVerifiedConfig(caCert []byte) *tls.Config {
 
 	return tlsConfig
 }
+
+// GetTLSServerVerifiedConfig returns a TLS config from a provided CA
+func GetTLSServerVerifiedConfig(caCert []byte) *tls.Config {
+	certPool := x509.NewCertPool()
+	certPool.AppendCertsFromPEM(caCert)
+
+	return &tls.Config{
+		RootCAs:    certPool,
+		MinVersion: tls.VersionTLS13,
+	}
+}
