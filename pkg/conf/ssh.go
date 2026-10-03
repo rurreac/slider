@@ -34,6 +34,9 @@ const (
 	SSHChannelOperatorRelay = "operator-relay" // ExtraData: json(types.OperatorRelayRequest)
 	// SSHChannelOperatorForwarded carries an agent-initiated forwarded channel
 	SSHChannelOperatorForwarded = "operator-forwarded" // ExtraData: json(types.OperatorRelayRequest)
+	// SSHChannelOperatorLocalSFTP serves the hub host's own filesystem to an
+	// operator over SFTP (not relayed to an agent).
+	SSHChannelOperatorLocalSFTP = "operator-local-sftp"
 )
 
 // Slider Specific Request Types
@@ -61,6 +64,9 @@ const (
 	// Operator host-registry read request (operator -> hub).
 	//   list reply -> types.OperatorRegistryList
 	SSHRequestOperatorRegistryList = "operator-registry-list"
+	// SSHRequestOperatorHostInfo asks the hub for its own host identity
+	// (reply -> types.OperatorHubInfo), used to drive a hub SFTP console.
+	SSHRequestOperatorHostInfo = "operator-host-info"
 )
 
 // Forwarding Protocols

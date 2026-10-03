@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -12,11 +13,13 @@ import (
 	"time"
 
 	"slider/pkg/conf"
+	"slider/pkg/interpreter"
 	"slider/pkg/listener"
 	"slider/pkg/sconn"
 	"slider/pkg/slog"
 	"slider/pkg/types"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -78,6 +81,8 @@ func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, 
 			s.replyJSON(req, types.OperatorSessionCount{Count: len(s.buildOperatorSessionList())}, remoteAddr)
 		case conf.SSHRequestOperatorSessionList:
 			s.replyJSON(req, types.OperatorSessionList{Sessions: s.buildOperatorSessionList()}, remoteAddr)
+		case conf.SSHRequestOperatorHostInfo:
+			s.replyJSON(req, interpreter.Info{BaseInfo: s.hubBaseInfo()}, remoteAddr)
 		case conf.SSHRequestOperatorRelayRequest:
 			s.handleOperatorRelayRequest(req, opConn, remoteAddr)
 		case conf.SSHRequestOperatorCertList:
@@ -458,6 +463,8 @@ func (s *server) handleOperatorChannels(newChan <-chan ssh.NewChannel, remoteAdd
 		switch nc.ChannelType() {
 		case conf.SSHChannelOperatorRelay:
 			go s.handleOperatorRelayChannel(nc, remoteAddr)
+		case conf.SSHChannelOperatorLocalSFTP:
+			go s.handleOperatorLocalSFTP(nc, remoteAddr)
 		default:
 			s.DebugWith("Rejecting unsupported operator channel",
 				slog.F("type", nc.ChannelType()), slog.F("remote_addr", remoteAddr))
@@ -575,4 +582,46 @@ func (s *server) closeInboundOperators() {
 		_ = conn.Close()
 	}
 	s.inboundOperators = make(map[ssh.Conn]func())
+}
+
+// hubBaseInfo returns the hub's own host identity for an operator host-info
+// request, used to drive a hub SFTP console.
+func (s *server) hubBaseInfo() interpreter.BaseInfo {
+	if s.serverInterpreter != nil {
+		return s.serverInterpreter.BaseInfo
+	}
+	return interpreter.BaseInfo{}
+}
+
+// handleOperatorLocalSFTP serves the hub host's own filesystem to an operator
+// over SFTP. Unlike the relay channel, it is terminated on the hub itself.
+func (s *server) handleOperatorLocalSFTP(nc ssh.NewChannel, remoteAddr string) {
+	sftpChan, requests, aErr := nc.Accept()
+	if aErr != nil {
+		s.ErrorWith("Failed to accept operator local-SFTP channel",
+			slog.F("remote_addr", remoteAddr), slog.F("err", aErr))
+		return
+	}
+	defer func() { _ = sftpChan.Close() }()
+
+	go ssh.DiscardRequests(requests)
+
+	var serverOptions []sftp.ServerOption
+	if s.IsDebug() {
+		serverOptions = append(serverOptions, sftp.WithDebug(os.Stderr))
+	}
+
+	sftpServer, nErr := sftp.NewServer(sftpChan, serverOptions...)
+	if nErr != nil {
+		s.ErrorWith("Failed to create hub SFTP server",
+			slog.F("remote_addr", remoteAddr), slog.F("err", nErr))
+		return
+	}
+	defer func() { _ = sftpServer.Close() }()
+
+	s.DebugWith("Serving hub SFTP to operator", slog.F("remote_addr", remoteAddr))
+	if sErr := sftpServer.Serve(); sErr != nil && sErr != io.EOF {
+		s.ErrorWith("Hub SFTP server error",
+			slog.F("remote_addr", remoteAddr), slog.F("err", sErr))
+	}
 }

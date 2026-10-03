@@ -186,6 +186,29 @@ func (c *HubsCommand) Run(ctx *ExecutionContext, args []string) error {
 	svr := ctx.getServer()
 	ui := ctx.UI()
 
+	flags := pflag.NewFlagSet(hubsCmd, pflag.ContinueOnError)
+	flags.SetOutput(ui.Writer())
+	interactive := flags.StringP("interactive", "i", "", "Open an interactive SFTP console to a hub by handle")
+	flags.Usage = func() {
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", hubsDesc)
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n\n", hubsUsage)
+		flags.PrintDefaults()
+		_, _ = fmt.Fprintf(ui.Writer(), "\n")
+	}
+	if pErr := flags.Parse(args); pErr != nil {
+		if errors.Is(pErr, pflag.ErrHelp) {
+			return nil
+		}
+		return pErr
+	}
+	if len(flags.Args()) > 0 {
+		return fmt.Errorf("too many arguments")
+	}
+
+	if *interactive != "" {
+		return svr.openHubConsole(ui, *interactive)
+	}
+
 	hubs := svr.listHubs()
 	if len(hubs) == 0 {
 		ui.PrintInfo("No hubs attached. Use \"attach\" to connect to one.")
@@ -201,5 +224,38 @@ func (c *HubsCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 	_, _ = fmt.Fprintln(tw)
 	_ = tw.Flush()
+	return nil
+}
+
+// openHubConsole starts an interactive SFTP console against the hub host itself,
+// mirroring "sessions -i" but targeting the hub rather than an agent. Shell and
+// execute are disabled until hub shell support lands.
+func (s *server) openHubConsole(ui UserInterface, handle string) error {
+	sess, err := s.hubConsoleSessionFor(handle)
+	if err != nil {
+		return err
+	}
+
+	sftpCli, sErr := sess.NewSftpClient()
+	if sErr != nil {
+		return fmt.Errorf("failed to open SFTP to hub %s: %w", handle, sErr)
+	}
+	defer func() { _ = sftpCli.Close() }()
+
+	console, ok := ui.(*Console)
+	if !ok {
+		return fmt.Errorf("UI is not a Console")
+	}
+
+	opt := SftpConsoleOptions{
+		Session:       sess,
+		SftpClient:    sftpCli,
+		LatestDir:     sess.GetSftpWorkingDir(),
+		RemoteInfo:    sess.GetPeerInfo(),
+		ShellDisabled: true,
+		PromptLabel:   fmt.Sprintf("hub:%s", handle),
+	}
+	s.newSftpConsoleWithInterpreter(console, opt)
+	console.setConsoleAutoComplete(s.commandRegistry, s.serverInterpreter)
 	return nil
 }

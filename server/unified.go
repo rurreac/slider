@@ -40,6 +40,42 @@ func (s *server) resolveSessionByHub(handle string, id int64) (*session.Bidirect
 	return nil, fmt.Errorf("session %d not found on hub %s", id, handle)
 }
 
+// hubConsoleSessionID is the sentinel native ID used to pool the session that
+// represents a hub host itself (as opposed to an agent behind it). Agent IDs are
+// always positive, so a negative sentinel cannot collide.
+const hubConsoleSessionID int64 = -1
+
+// hubConsoleSessionFor returns a session that drives an SFTP console against the
+// hub host itself. It is materialized and pooled on first use (keyed like relay
+// sessions, so a detach cleans it up), and reused on subsequent opens so the
+// working directory and history persist.
+func (s *server) hubConsoleSessionFor(handle string) (*session.BidirectionalSession, error) {
+	hub, ok := s.getHub(handle)
+	if !ok {
+		return nil, fmt.Errorf("no attached hub with handle %q", handle)
+	}
+
+	ref := remoteRef{handle: handle, hubID: hubConsoleSessionID}
+	s.relayPoolMutex.Lock()
+	defer s.relayPoolMutex.Unlock()
+	if s.relayPool == nil {
+		s.relayPool = make(map[remoteRef]*session.BidirectionalSession)
+	}
+	if sess, ok := s.relayPool[ref]; ok {
+		return sess, nil
+	}
+
+	opener := &hubLocalChannelOpener{conn: hub.sshConn}
+	opts := &session.ServerSessionOptions{
+		CertificateAuthority: s.CertificateAuthority,
+		ServerKey:            s.serverKey,
+		AuthOn:               s.authOn,
+	}
+	sess := session.NewRelaySession(s.Logger, opener, hub.hostInfo, opts)
+	s.relayPool[ref] = sess
+	return sess, nil
+}
+
 // relaySessionFor returns a relay-backed session for a hub session,
 // materializing and pooling it on first use so background endpoints survive
 // between commands.

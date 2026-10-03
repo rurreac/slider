@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 
@@ -86,4 +87,28 @@ func (r *relayChannelOpener) SendRequest(name string, wantReply bool, payload []
 // Wait blocks until the underlying hub connection closes.
 func (r *relayChannelOpener) Wait() error {
 	return r.conn.Wait()
+}
+
+// hubLocalChannelOpener implements instance.ChannelOpener for the hub host
+// itself (not an agent behind it). An SFTP channel is mapped to the hub's
+// local-SFTP channel; other channel types are not yet supported.
+type hubLocalChannelOpener struct {
+	conn ssh.Conn
+}
+
+func (h *hubLocalChannelOpener) OpenChannel(name string, payload []byte) (ssh.Channel, <-chan *ssh.Request, error) {
+	switch name {
+	case conf.SSHChannelSFTP:
+		return h.conn.OpenChannel(conf.SSHChannelOperatorLocalSFTP, payload)
+	default:
+		return nil, nil, fmt.Errorf("channel %q is not supported on a hub console", name)
+	}
+}
+
+func (h *hubLocalChannelOpener) SendRequest(string, bool, []byte) (bool, []byte, error) {
+	return false, nil, fmt.Errorf("requests are not supported on a hub console")
+}
+
+func (h *hubLocalChannelOpener) Wait() error {
+	return h.conn.Wait()
 }

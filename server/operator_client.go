@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"slider/pkg/conf"
+	"slider/pkg/interpreter"
 	"slider/pkg/listener"
 	"slider/pkg/sconn"
 	"slider/pkg/scrypt"
@@ -36,6 +37,10 @@ type hubConn struct {
 	sshConn     ssh.Conn
 	closeFn     func()
 	closeOnce   sync.Once
+
+	// hostInfo is the hub's own host identity. It is immutable for the life of
+	// the connection, so it is fetched once in dialHub and only read afterwards.
+	hostInfo interpreter.BaseInfo
 }
 
 // dialHub opens an operator connection to a hub's admin endpoint,
@@ -115,7 +120,16 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 		}
 	}()
 
-	return &hubConn{
+	ok, reply, err := sshConn.SendRequest(conf.SSHRequestOperatorHostInfo, true, nil)
+	if err != nil || !ok {
+		return nil, fmt.Errorf("host-info request failed (ok=%v): %v", ok, err)
+	}
+	var info interpreter.Info
+	if uErr := json.Unmarshal(reply, &info); uErr != nil {
+		return nil, fmt.Errorf("failed to decode host info: %w", uErr)
+	}
+
+	hub := &hubConn{
 		handle:      hubHandle(u.String()),
 		rawURL:      u.String(),
 		fingerprint: fingerprint,
@@ -124,7 +138,10 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 			_ = sshConn.Close()
 			_ = wsConn.Close()
 		},
-	}, nil
+		hostInfo: info.BaseInfo,
+	}
+
+	return hub, nil
 }
 
 // fingerprintHostKeyCallback accepts only a hub whose host key matches
