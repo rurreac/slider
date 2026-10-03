@@ -215,22 +215,22 @@ A hub always serves TLS, so `--listener-cert` and `--listener-key` are required 
 ```
 Slider# help
 
-  Command   Description                                                 
-  -------   -----------                                                 
-  attach    Attaches to a hub to control its sessions                   
-  bg        Puts Console into background and returns to logging output  
-  certs     Interacts with the Server Certificate Jar                   
-  connect   Receives the address of a Client to connect to              
-  detach    Detaches from an attached hub                               
-  execute   Runs a command remotely and returns the output              
-  exit      Exits Console and terminates the Server                     
-  help      Shows this output                                           
-  hubs      Lists attached hubs                                         
-  portfwd   Creates a port forwarding tunnel to / from a client         
-  sessions  Interacts with Client Sessions                              
-  shell     Binds to a client Shell         
-  socks     Creates a TCP Endpoint bound to a client SOCKSv5 server     
-  ssh       Creates an SSH Endpoint that binds to a client              
+  Command   Description                                                       
+  -------   -----------                                                       
+  attach    Attaches to a hub to control its sessions                         
+  bg        Puts Console into background and returns to logging output        
+  certs     Interacts with Client Certificates                                
+  connect   Establishes a connection to a Client                              
+  detach    Detaches from an attached hub                                     
+  exit      Exits Console and terminates the Server                           
+  help      Shows this output                                                 
+  hubs      Lists attached hubs                                               
+  portfwd   Creates a port forwarding tunnel                                  
+  registry  Lists Clients tracked in the persisted host registry              
+  sessions  Interacts with Client Sessions                                    
+  shell     Binds to a client Shell                                           
+  socks     Manages SOCKS5 servers (local and session-based)                  
+  ssh       Runs an local SSH server piped to an SSH Channel on a Session ID  
   !command  Execute "command" in local shell (non-interactive)
 ```
 
@@ -311,16 +311,40 @@ receiving Client sessions, it accepts administration connections from other Slid
 The `hub` command runs a Server with those presets always enabled. Because a hub serves TLS, it requires `--listener-cert`
 and `--listener-key`; issue them with the [`cert`](#cert) command.
 
-From a console you can `attach` to a hub, `detach` from it, and list the attached ones with `hubs`:
+List attached hubs and open a console to a hub host with `hubs`:
+```
+Slider# hubs -h
+Lists attached hubs
+Usage: hubs
+
+  -i, --interactive string   Open an interactive SFTP console to a hub by handle
+```
+`hubs -i <handle>` opens an interactive console to the hub host itself, the same console `sessions -i` gives for a
+client, with its SFTP commands plus `shell`, `psh` and `execute`.
+
+##### Attach
+From a console you `attach` to a hub to control its sessions:
 ```
 Slider# attach -h
 Attaches to a hub to control its sessions
 Usage: attach [flags] <hub_url>
 
+  -d, --dns string           Use custom DNS resolver
   -f, --fingerprint string   Hub fingerprint (from its startup logs)
+      --tls-ca string        CA PEM to verify the hub TLS certificate
+      --tls-cert string      TLS client certificate to present to the hub (mTLS)
+      --tls-key string       TLS client key for --tls-cert (mTLS)
 ```
 On attach you provide the hub fingerprint printed in its startup logs, which pins the hub identity. Each attached hub is
 identified by a short handle (a hash of its URL) shown by the `hubs` command.
+
+##### Detach
+```
+Slider# detach -h
+Detaches from an attached hub
+Usage: detach <handle>
+```
+`detach <handle>` closes the connection to an attached hub, identified by the handle shown by the `hubs` command.
 
 ##### Connect
 ```
@@ -330,7 +354,7 @@ Usage: Usage: connect [flags] <host_address:port>
 
   -i, --cert-id int       Specify certID for SSH key authentication
   -d, --dns string        Use custom DNS resolver
-  -p, --proto string      Use custom proto (default "slider-v1")
+  -p, --proto string      Use custom proto (default "slider-v3")
   -t, --tls-cert string   Use custom client TLS certificate
   -k, --tls-key string    Use custom client TLS key
 ```
@@ -458,15 +482,16 @@ Otherwise, you may end up with a dummy shell.
 ##### Certs
 ```
 Slider# certs -h
-When run without parameters, all available Slider key pairs are listed.
+Interacts with Client Certificates
+Usage: Usage: certs [flags]
 
-Usage: certs [flags]
-
-  -n, --new       Generate a new Key Pair (default false)                     
-  -r, --remove    Remove matching index from the Certificate Jar (default 0)  
-  -d, --dump-ssh  Dump corresponding CertID SSH keys (default 0)              
-  -c, --dump-ca   Dump CA Certificate and key (default false)                 
+  -c, --dump-ca        Dump CA Certificate and key
+  -d, --dump-ssh int   Dump corresponding CertID SSH keys
+  -H, --hub string     Target an attached hub handle instead of the local jar
+  -n, --new            Generate a new Key Pair
+  -r, --remove int     Remove matching index from the Certificate Jar
 ```
+When run without parameters, all available Slider key pairs are listed.
 The `certs` command requires that authentication is enabled on the Server otherwise it won't be available.
 
 Usually if the Server was run with `--auth` enabled there will be at least 1 KeyPair in the Certificate Jar.
@@ -547,6 +572,18 @@ information won't be displayed as that is known only within the context of the S
 the SSH client.
 * Both TCP and UDP port forwards are supported and displayed with their protocol type.
 
+##### Registry
+```
+Slider# registry -h
+Usage: Usage: registry [flags]
+
+Lists Clients tracked in the persisted host registry
+
+  -a, --all          Include offline hosts
+  -H, --hub string   Target an attached hub handle instead of the local registry
+```
+Lists the hosts tracked in a Server's persisted registry (`--registry`), or a hub's registry with `-H <handle>`.
+
 ## Client
 
 ```
@@ -580,6 +617,7 @@ Flags:
       --proto string                Set your own proto string (default "slider-v3")
       --relay                       Client will also act as a Relay (accepts Agents, connects to Server)
       --retry                       Retries reconnection indefinitely
+      --tls-ca string               CA PEM to verify the Server TLS certificate
       --tls-cert string             TLS client Certificate
       --tls-key string              TLS client Key
       --verbose string              Adds verbosity [debug|info|warn|error|off] (default "info")
