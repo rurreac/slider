@@ -227,9 +227,7 @@ func (c *HubsCommand) Run(ctx *ExecutionContext, args []string) error {
 	return nil
 }
 
-// openHubConsole starts an interactive SFTP console against the hub host itself,
-// mirroring "sessions -i" but targeting the hub rather than an agent. Shell and
-// execute are disabled until hub shell support lands.
+// openHubConsole starts an interactive SFTP console against the hub host itself
 func (s *server) openHubConsole(ui UserInterface, handle string) error {
 	sess, err := s.hubConsoleSessionFor(handle)
 	if err != nil {
@@ -248,12 +246,11 @@ func (s *server) openHubConsole(ui UserInterface, handle string) error {
 	}
 
 	opt := SftpConsoleOptions{
-		Session:       sess,
-		SftpClient:    sftpCli,
-		LatestDir:     sess.GetSftpWorkingDir(),
-		RemoteInfo:    sess.GetPeerInfo(),
-		ShellDisabled: true,
-		PromptLabel:   fmt.Sprintf("hub:%s", handle),
+		Session:     sess,
+		SftpClient:  sftpCli,
+		LatestDir:   sess.GetSftpWorkingDir(),
+		RemoteInfo:  sess.GetPeerInfo(),
+		PromptLabel: fmt.Sprintf("hub:%s", handle),
 	}
 	s.newSftpConsoleWithInterpreter(console, opt)
 	console.setConsoleAutoComplete(s.commandRegistry, s.serverInterpreter)

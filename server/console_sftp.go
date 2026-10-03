@@ -26,11 +26,7 @@ type SftpConsoleOptions struct {
 	RemoteInfo      interpreter.BaseInfo
 	targetSessionID int64
 	LatestDir       string
-	// ShellDisabled drops the in-console shell/psh/execute commands, which need a
-	// shell channel not yet available for a hub console.
-	ShellDisabled bool
-	// PromptLabel overrides the default "S<id>" prompt tag (e.g. a hub handle).
-	PromptLabel string
+	PromptLabel     string
 }
 
 // newSftpConsoleWithInterpreter provides an interactive SFTP session
@@ -108,7 +104,7 @@ func (s *server) newSftpConsoleWithInterpreter(ui *Console, opts SftpConsoleOpti
 		promptLabel:      opts.PromptLabel,
 	}
 
-	sftpRegistry := s.initSftpRegistryWithOptions(bSession, !opts.ShellDisabled)
+	sftpRegistry := s.initSftpRegistry(bSession)
 
 	// Persist the initial working directory to the session using the context
 	sftpCtx.setCwd(remoteCwd, true)
@@ -139,7 +135,7 @@ func (s *server) newSftpConsoleWithInterpreter(ui *Console, opts SftpConsoleOpti
 	}
 
 	// Set the terminal autocompletion
-	ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient, !opts.ShellDisabled)
+	ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient)
 
 	for {
 		ui.Term.SetPrompt(sftpCtx.getSFTPPrompt())
@@ -175,31 +171,24 @@ func (s *server) newSftpConsoleWithInterpreter(ui *Console, opts SftpConsoleOpti
 			continue
 		}
 
-		// Handle shell escape (unavailable on a hub console until shell support lands)
-		if opts.ShellDisabled && (command == "shell" || command == "psh") {
-			ui.PrintWarn("Command %q is not available on a hub console yet", command)
-			continue
-		}
 		if command == "shell" {
-			// Reuse the main shell command from the server registry
-			eArgs := []string{"-s", fmt.Sprintf("%d", targetSessionID), "-i"}
-			if err := s.commandRegistry.Execute(execCtx, "shell", eArgs); err != nil {
+			// Drive the in-context session directly so this works for local, hub,
+			// and agent-over-hub sessions alike.
+			if err := s.enableShellOnSession(ui, bSession, 0, false, true, true, false); err != nil {
 				ui.PrintError("Shell error: %v", err)
 			}
 			// Restore SFTP prompt and autocomplete
 			ui.Term.SetPrompt(sftpCtx.getSFTPPrompt())
-			ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient, !opts.ShellDisabled)
+			ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient)
 			continue
 		}
 		if command == "psh" && execCtx.session.GetPeerInfo().System == "windows" {
-			// Reuse the main shell command from the server registry
-			eArgs := []string{"-s", fmt.Sprintf("%d", targetSessionID), "-i", "-a"}
-			if err := s.commandRegistry.Execute(execCtx, "shell", eArgs); err != nil {
+			if err := s.enableShellOnSession(ui, bSession, 0, false, true, true, true); err != nil {
 				ui.PrintError("Shell error: %v", err)
 			}
 			// Restore SFTP prompt and autocomplete
 			ui.Term.SetPrompt(sftpCtx.getSFTPPrompt())
-			ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient, !opts.ShellDisabled)
+			ui.setSftpConsoleAutoComplete(sftpRegistry, sftpCtx, sftpClient)
 			continue
 		}
 
@@ -304,14 +293,12 @@ func fieldsWithQuotes(input string) []string {
 	return newFields
 }
 
-func (c *Console) setSftpConsoleAutoComplete(registry *CommandRegistry, sftpCtx *SftpCommandContext, sftpClient *sftp.Client, shellEnabled bool) {
+func (c *Console) setSftpConsoleAutoComplete(registry *CommandRegistry, sftpCtx *SftpCommandContext, sftpClient *sftp.Client) {
 	// Get command list from registry for autocompletion
 	cmdList := registry.List()
 
 	// Add special commands that are handled in the switch statement
-	if shellEnabled {
-		cmdList = append(cmdList, "shell", "execute")
-	}
+	cmdList = append(cmdList, "shell", "execute")
 
 	slices.Sort(cmdList)
 

@@ -128,103 +128,99 @@ func (c *ShellCommand) Run(ctx *ExecutionContext, args []string) error {
 	}
 
 	if *sSession > 0 {
-		if sess.GetShellInstance().IsEnabled() {
-			if port, pErr := sess.GetShellInstance().GetEndpointPort(); pErr == nil {
-				return fmt.Errorf("shell endpoint already running on port: %d", port)
-			}
-			return nil
+		return svr.enableShellOnSession(ui, sess, *sPort, *sExpose, *sTls, *sInteractive, *sAltShell)
+	}
+	return nil
+}
+
+// enableShellOnSession starts a shell endpoint for an already-resolved session.
+// It is shared by the "shell" command and the SFTP console's shell/psh escapes,
+// so it works for local, hub, and agent-over-hub sessions
+func (s *server) enableShellOnSession(ui UserInterface, sess *session.BidirectionalSession, port int, expose, tlsOn, interactiveOn, altShell bool) error {
+	if sess.GetShellInstance().IsEnabled() {
+		if p, pErr := sess.GetShellInstance().GetEndpointPort(); pErr == nil {
+			return fmt.Errorf("shell endpoint already running on port: %d", p)
 		}
+		return nil
+	}
 
-		if *sInteractive {
-			// To avoid uncontrollable or unpaired behavior across OS, interactive shell won't be allowed
-			// if the client does not support PTY.
-			// Reasons:
-			// - On *nix systems we can control Interrupts using signals to safely return to Console
-			// - Old Windows don't support syscall interrupts
-			if !sess.IsPtyOn() {
-				return fmt.Errorf("target does not support shell in interactive mode")
-			}
-			ui.PrintInfo("Enabling Interactive Shell Endpoint in the background")
-			*sTls = true
-		} else {
-			ui.PrintInfo("Enabling Shell Endpoint in the background")
+	if interactiveOn {
+		// Interactive shell requires PTY so interrupts can safely return to the
+		// console; refuse it when the target does not support PTY.
+		if !sess.IsPtyOn() {
+			return fmt.Errorf("target does not support shell in interactive mode")
 		}
+		ui.PrintInfo("Enabling Interactive Shell Endpoint in the background")
+		tlsOn = true
+	} else {
+		ui.PrintInfo("Enabling Shell Endpoint in the background")
+	}
 
-		// Receive Errors from Endpoint
-		notifier := make(chan error, 1)
-		defer close(notifier)
-		// Give some time to check
-		shellTicker := time.NewTicker(conf.EndpointTickerInterval)
-		defer shellTicker.Stop()
-		timeout := time.After(conf.Timeout)
+	notifier := make(chan error, 1)
+	defer close(notifier)
+	shellTicker := time.NewTicker(conf.EndpointTickerInterval)
+	defer shellTicker.Stop()
+	timeout := time.After(conf.Timeout)
 
-		// Capture current terminal size from console UI
-		width, height := 80, 24
-		if console, ok := ui.(*Console); ok {
-			if rw, ok := console.ReadWriter.(interface{ Fd() uintptr }); ok {
-				if w, h, err := term.GetSize(int(rw.Fd())); err == nil {
-					width, height = w, h
-				}
-			}
-		}
-		// Set initial terminal size on the session so the shell endpoint can use it
-		sess.SetInitTermSize(types.TermDimensions{Width: uint32(width), Height: uint32(height)})
-
-		// Need to figure out a way to better use that error if needed
-		go func() {
-			_ = sess.EnableShell(*sPort, *sExpose, *sTls, *sInteractive, *sAltShell, notifier)
-		}()
-
-		for {
-			// Priority check: always check notifier first
-			select {
-			case nErr := <-notifier:
-				if nErr != nil {
-					return fmt.Errorf("endpoint error: %w", nErr)
-				}
-			default:
-				// Non-blocking, fall through
-			}
-
-			// Then check ticker and timeout
-			select {
-			case <-shellTicker.C:
-				port, sErr := sess.GetShellInstance().GetEndpointPort()
-				if port == 0 || sErr != nil {
-					ui.FlatPrintf(".")
-					continue
-				}
-				ui.PrintSuccess("Shell Endpoint running on port: %d", port)
-				if *sInteractive {
-					tlsConfig, ccErr := svr.NewClientTlsConfig()
-					if ccErr != nil {
-						return fmt.Errorf("failed to create client TLS certificate: %w", ccErr)
-					}
-					// Cast UI to *Console
-					console, ok := ui.(*Console)
-					if !ok {
-						return fmt.Errorf("UI is not a Console")
-					}
-					interactiveConf := &InteractiveConsole{
-						Console:              console,
-						BidirectionalSession: sess,
-						port:                 port,
-						tlsConfig:            tlsConfig,
-						ui:                   ui,
-						targetSystem:         sess.GetPeerInfo().System,
-					}
-					ui.PrintInfo("Connecting to Shell...")
-					if intErr := interactiveConf.Run(); intErr != nil {
-						return intErr
-					}
-				}
-				return nil
-			case <-timeout:
-				return fmt.Errorf("shell endpoint reached timeout trying to start")
+	// Capture current terminal size from console UI
+	width, height := 80, 24
+	if console, ok := ui.(*Console); ok {
+		if rw, ok := console.ReadWriter.(interface{ Fd() uintptr }); ok {
+			if w, h, err := term.GetSize(int(rw.Fd())); err == nil {
+				width, height = w, h
 			}
 		}
 	}
-	return nil
+	sess.SetInitTermSize(types.TermDimensions{Width: uint32(width), Height: uint32(height)})
+
+	go func() {
+		_ = sess.EnableShell(port, expose, tlsOn, interactiveOn, altShell, notifier)
+	}()
+
+	for {
+		select {
+		case nErr := <-notifier:
+			if nErr != nil {
+				return fmt.Errorf("endpoint error: %w", nErr)
+			}
+		default:
+		}
+
+		select {
+		case <-shellTicker.C:
+			p, sErr := sess.GetShellInstance().GetEndpointPort()
+			if p == 0 || sErr != nil {
+				ui.FlatPrintf(".")
+				continue
+			}
+			ui.PrintSuccess("Shell Endpoint running on port: %d", p)
+			if interactiveOn {
+				tlsConfig, ccErr := s.NewClientTlsConfig()
+				if ccErr != nil {
+					return fmt.Errorf("failed to create client TLS certificate: %w", ccErr)
+				}
+				console, ok := ui.(*Console)
+				if !ok {
+					return fmt.Errorf("UI is not a Console")
+				}
+				interactiveConf := &InteractiveConsole{
+					Console:              console,
+					BidirectionalSession: sess,
+					port:                 p,
+					tlsConfig:            tlsConfig,
+					ui:                   ui,
+					targetSystem:         sess.GetPeerInfo().System,
+				}
+				ui.PrintInfo("Connecting to Shell...")
+				if intErr := interactiveConf.Run(); intErr != nil {
+					return intErr
+				}
+			}
+			return nil
+		case <-timeout:
+			return fmt.Errorf("shell endpoint reached timeout trying to start")
+		}
+	}
 }
 
 func (s *server) NewClientTlsConfig() (*tls.Config, error) {

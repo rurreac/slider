@@ -29,13 +29,6 @@ type SftpCommandContext struct {
 
 // initSftpRegistry initializes the SFTP command registry and returns it
 func (s *server) initSftpRegistry(sess *session.BidirectionalSession) *CommandRegistry {
-	return s.initSftpRegistryWithOptions(sess, true)
-}
-
-// initSftpRegistryWithOptions builds the SFTP registry; allowExecute gates the
-// remote "execute" command, which needs a shell channel the hub console does
-// not yet provide.
-func (s *server) initSftpRegistryWithOptions(sess *session.BidirectionalSession, allowExecute bool) *CommandRegistry {
 	registry := NewCommandRegistry()
 
 	// Register basic commands
@@ -95,10 +88,8 @@ func (s *server) initSftpRegistryWithOptions(sess *session.BidirectionalSession,
 	registry.Register(&SftpPutCommand{})
 	registry.RegisterAlias("upload", putCmd)
 
-	// Register execute command (needs a shell channel; unavailable on a hub console)
-	if allowExecute {
-		registry.Register(&SftpExecuteCommand{})
-	}
+	// Register execute command
+	registry.Register(&SftpExecuteCommand{})
 
 	return registry
 }

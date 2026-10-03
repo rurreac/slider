@@ -45,23 +45,16 @@ func (c *SftpExecuteCommand) Run(execCtx *ExecutionContext, args []string) error
 		return fmt.Errorf("failed to marshal command: %v", err)
 	}
 
-	// We use the TargetID stored in the SFTP context to look up the Unified Session details.
-	svr := execCtx.getServer()
-	unifiedMap := svr.ResolveUnifiedSessions()
-	uSess, ok := unifiedMap[sftpCtx.GetTargetID()]
-	if !ok {
-		return fmt.Errorf("target session %d not found", sftpCtx.GetTargetID())
-	}
 	// Cast UI to *Console
 	console, ok := ui.(*Console)
 	if !ok {
 		return fmt.Errorf("UI is not a Console")
 	}
 
-	// Retrieve the actual session object
-	bidirSession, err := svr.GetSession(int(uSess.ActualID))
-	if err != nil {
-		return fmt.Errorf("session %d not found", uSess.ActualID)
+	// Drive the session in context directly
+	bidirSession := sftpCtx.session
+	if bidirSession == nil {
+		return fmt.Errorf("no active session for execute")
 	}
 
 	var envVarList []struct{ Key, Value string }

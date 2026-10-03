@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -16,10 +15,10 @@ import (
 	"slider/pkg/interpreter"
 	"slider/pkg/listener"
 	"slider/pkg/sconn"
+	"slider/pkg/session"
 	"slider/pkg/slog"
 	"slider/pkg/types"
 
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -463,8 +462,13 @@ func (s *server) handleOperatorChannels(newChan <-chan ssh.NewChannel, remoteAdd
 		switch nc.ChannelType() {
 		case conf.SSHChannelOperatorRelay:
 			go s.handleOperatorRelayChannel(nc, remoteAddr)
-		case conf.SSHChannelOperatorLocalSFTP:
-			go s.handleOperatorLocalSFTP(nc, remoteAddr)
+		case conf.SSHChannelSFTP, conf.SSHRequestShell, conf.SSHChannelSession,
+			conf.SSHRequestExec, conf.SSHChannelInitSize:
+			// Agent-served channels opened by an operator target the hub host
+			// itself. Serve them via a hub-self session.
+			sess := s.hubSelfSession()
+			ncopy := nc
+			go func() { _ = sess.RouteChannel(ncopy, ncopy.ChannelType()) }()
 		default:
 			s.DebugWith("Rejecting unsupported operator channel",
 				slog.F("type", nc.ChannelType()), slog.F("remote_addr", remoteAddr))
@@ -593,35 +597,18 @@ func (s *server) hubBaseInfo() interpreter.BaseInfo {
 	return interpreter.BaseInfo{}
 }
 
-// handleOperatorLocalSFTP serves the hub host's own filesystem to an operator
-// over SFTP. Unlike the relay channel, it is terminated on the hub itself.
-func (s *server) handleOperatorLocalSFTP(nc ssh.NewChannel, remoteAddr string) {
-	sftpChan, requests, aErr := nc.Accept()
-	if aErr != nil {
-		s.ErrorWith("Failed to accept operator local-SFTP channel",
-			slog.F("remote_addr", remoteAddr), slog.F("err", aErr))
-		return
-	}
-	defer func() { _ = sftpChan.Close() }()
-
-	go ssh.DiscardRequests(requests)
-
-	var serverOptions []sftp.ServerOption
-	if s.IsDebug() {
-		serverOptions = append(serverOptions, sftp.WithDebug(os.Stderr))
-	}
-
-	sftpServer, nErr := sftp.NewServer(sftpChan, serverOptions...)
-	if nErr != nil {
-		s.ErrorWith("Failed to create hub SFTP server",
-			slog.F("remote_addr", remoteAddr), slog.F("err", nErr))
-		return
-	}
-	defer func() { _ = sftpServer.Close() }()
-
-	s.DebugWith("Serving hub SFTP to operator", slog.F("remote_addr", remoteAddr))
-	if sErr := sftpServer.Serve(); sErr != nil && sErr != io.EOF {
-		s.ErrorWith("Hub SFTP server error",
-			slog.F("remote_addr", remoteAddr), slog.F("err", sErr))
-	}
+// hubSelfSession returns an agent-role session that serves the hub host itself
+// (its filesystem, shell, and exec) to operators. It is created once and reused,
+// so operator-opened agent channels route through the standard serving handlers.
+func (s *server) hubSelfSession() *session.BidirectionalSession {
+	s.hubSelfOnce.Do(func() {
+		sess := session.NewClientToServerSession(s.Logger, nil, nil, s.serverInterpreter, "operator")
+		// The peer is the controlling operator; mirror the hub's own PTY support
+		// so interactive shells allocate a PTY exactly when the host can.
+		if s.serverInterpreter != nil {
+			sess.SetPeerInfo(s.serverInterpreter.BaseInfo)
+		}
+		s.hubSelfSess = sess
+	})
+	return s.hubSelfSess
 }

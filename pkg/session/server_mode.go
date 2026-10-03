@@ -349,11 +349,10 @@ func (s *BidirectionalSession) NewExecInstance(envVarList []struct{ Key, Value s
 		EndpointType: instance.ExecEndpoint,
 	})
 
-	// Set SSH connection based on role
-	if s.sshServerConn != nil {
-		execInstance.SetSSHConn(s.sshServerConn)
-	} else if s.sshClient != nil {
-		execInstance.SetSSHConn(s.sshClient)
+	// Use the session's channel opener, which also covers relay-backed sessions
+	// (hub host and agents reached over a hub) where no direct conn is set
+	if opener := s.channelOpener(); opener != nil {
+		execInstance.SetSSHConn(opener)
 	}
 
 	// Set environment variables if provided

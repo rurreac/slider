@@ -63,6 +63,8 @@ type server struct {
 	inboundOperatorsMutex sync.Mutex
 	relayPool             map[remoteRef]*session.BidirectionalSession // Materialized relay-backed sessions
 	relayPoolMutex        sync.Mutex
+	hubSelfSess           *session.BidirectionalSession // Agent-role session serving the hub host to operators
+	hubSelfOnce           sync.Once
 	operatorFwds          map[string]*operatorFwd // Reverse forwards owned by operators, keyed by origin token
 	operatorFwdsMutex     sync.Mutex
 	reverseFwdSeq         int64            // Sequence for reverse-forward origin tokens

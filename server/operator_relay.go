@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"net"
 	"strconv"
 
@@ -97,16 +96,12 @@ type hubLocalChannelOpener struct {
 }
 
 func (h *hubLocalChannelOpener) OpenChannel(name string, payload []byte) (ssh.Channel, <-chan *ssh.Request, error) {
-	switch name {
-	case conf.SSHChannelSFTP:
-		return h.conn.OpenChannel(conf.SSHChannelOperatorLocalSFTP, payload)
-	default:
-		return nil, nil, fmt.Errorf("channel %q is not supported on a hub console", name)
-	}
+	// Open the channel directly on the hub; the hub serves agent-role channels against its own host.
+	return h.conn.OpenChannel(name, payload)
 }
 
-func (h *hubLocalChannelOpener) SendRequest(string, bool, []byte) (bool, []byte, error) {
-	return false, nil, fmt.Errorf("requests are not supported on a hub console")
+func (h *hubLocalChannelOpener) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
+	return h.conn.SendRequest(name, wantReply, payload)
 }
 
 func (h *hubLocalChannelOpener) Wait() error {

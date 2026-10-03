@@ -1,13 +1,28 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"slider/pkg/interpreter"
+	"slider/pkg/types"
 )
+
+// rwBuf is a minimal io.ReadWriter: reads drain a fixed reader (stdin), writes
+// are captured (stdout), for driving ExecuteCommand without a terminal.
+type rwBuf struct {
+	r io.Reader
+	w *bytes.Buffer
+}
+
+func (b *rwBuf) Read(p []byte) (int, error)  { return b.r.Read(p) }
+func (b *rwBuf) Write(p []byte) (int, error) { return b.w.Write(p) }
 
 // TestInt_HubConsoleSFTP exercises the hub SFTP console backend end to end:
 // the host-info request, the local-SFTP channel served by the hub, the
@@ -115,5 +130,49 @@ func TestInt_HubHostInfoFetchedOnDial(t *testing.T) {
 	c.close()
 	if c.hostInfo.System != "linux" {
 		t.Fatalf("cached host info lost after close: %+v", c.hostInfo)
+	}
+}
+
+// TestInt_HubConsoleExec runs a command on the hub host through the exec channel,
+// exercising the full path: exec instance -> hub-local opener -> hub routing ->
+// hub-self session HandleExec -> command on the hub host -> output back.
+func TestInt_HubConsoleExec(t *testing.T) {
+	interp, iErr := interpreter.NewInterpreter()
+	if iErr != nil {
+		t.Fatalf("interpreter: %v", iErr)
+	}
+	interp.PtyOn = false // deterministic, no PTY in the test
+
+	hub := newHeadlessHub(t)
+	hub.serverInterpreter = interp
+	ts := httptest.NewServer(hub.buildRouter())
+	defer ts.Close()
+
+	op := newOperatorServer()
+	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	if err != nil {
+		t.Fatalf("dialHub: %v", err)
+	}
+	defer c.close()
+	op.addHub(c)
+
+	sess, sErr := op.hubConsoleSessionFor(c.handle)
+	if sErr != nil {
+		t.Fatalf("hubConsoleSessionFor: %v", sErr)
+	}
+
+	cmd, mErr := json.Marshal(types.CustomCmd{Path: ".", Command: "echo hubexec"})
+	if mErr != nil {
+		t.Fatalf("marshal cmd: %v", mErr)
+	}
+	out := &bytes.Buffer{}
+	rw := &rwBuf{r: strings.NewReader(""), w: out}
+
+	inst := sess.NewExecInstance(nil)
+	if eErr := inst.ExecuteCommand(cmd, rw); eErr != nil {
+		t.Fatalf("ExecuteCommand: %v", eErr)
+	}
+	if !strings.Contains(out.String(), "hubexec") {
+		t.Fatalf("exec output missing marker, got: %q", out.String())
 	}
 }
