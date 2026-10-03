@@ -238,6 +238,10 @@ func (c *SessionsCommand) Run(ctx *ExecutionContext, args []string) error {
 			LatestDir:  sess.GetSftpWorkingDir(),
 			RemoteInfo: sess.GetPeerInfo(),
 		}
+
+		if *sHub != "" {
+			opt.PromptLabel = fmt.Sprintf("hub:%s:S%d", *sHub, *sInteract)
+		}
 		svr.newSftpConsoleWithInterpreter(console, opt)
 		console.setConsoleAutoComplete(svr.commandRegistry, svr.serverInterpreter)
 	}
