@@ -138,10 +138,24 @@ func (c *DetachCommand) Run(ctx *ExecutionContext, args []string) error {
 	svr := ctx.getServer()
 	ui := ctx.UI()
 
-	if len(args) != 1 {
-		return fmt.Errorf("exactly 1 argument required (handle), got %d", len(args))
+	flags := pflag.NewFlagSet(detachCmd, pflag.ContinueOnError)
+	flags.SetOutput(ui.Writer())
+	flags.Usage = func() {
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", detachDesc)
+		_, _ = fmt.Fprintf(ui.Writer(), "%s\n\n", detachUsage)
+		flags.PrintDefaults()
+		_, _ = fmt.Fprintf(ui.Writer(), "\n")
 	}
-	handle := args[0]
+	if pErr := flags.Parse(args); pErr != nil {
+		if errors.Is(pErr, pflag.ErrHelp) {
+			return nil
+		}
+		return pErr
+	}
+	if flags.NArg() != 1 {
+		return fmt.Errorf("exactly 1 argument required (handle), got %d", flags.NArg())
+	}
+	handle := flags.Args()[0]
 	if svr.removeHub(handle) {
 		ui.PrintSuccess("Detached from hub %s", handle)
 		return nil
