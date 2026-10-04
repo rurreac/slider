@@ -329,14 +329,16 @@ Slider# attach -h
 Attaches to a hub to control its sessions
 Usage: attach [flags] <hub_url>
 
-  -d, --dns string           Use custom DNS resolver
-  -f, --fingerprint string   Hub fingerprint (from its startup logs)
-      --tls-ca string        CA PEM to verify the hub TLS certificate
-      --tls-cert string      TLS client certificate to present to the hub (mTLS)
-      --tls-key string       TLS client key for --tls-cert (mTLS)
+  -d, --dns string      Use custom DNS resolver
+  -k, --key string      Hub key value (from its keypair) to authenticate as operator
+      --tls-ca string   CA PEM to verify the hub TLS certificate
+      --tls-cert string TLS client certificate to present to the hub (mTLS)
+      --tls-key string  TLS client key for --tls-cert (mTLS)
 ```
-On attach you provide the hub fingerprint printed in its startup logs, which pins the hub identity. Each attached hub is
-identified by a short handle (a hash of its URL) shown by the `hubs` command.
+On attach you authenticate to the hub with `--key`, the hub's key value from its keypair: the hub accepts the operator
+only when the presented key matches its own (per-operator keypairs will replace this exact-match check later). The
+operator does not verify the hub by SSH fingerprint; use `--tls-ca` for mTLS if you want to authenticate the hub. Each
+attached hub is identified by a short handle (a hash of its URL) shown by the `hubs` command.
 
 ##### Detach
 ```

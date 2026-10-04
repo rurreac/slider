@@ -40,7 +40,7 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 
 	flags := pflag.NewFlagSet(attachCmd, pflag.ContinueOnError)
 	flags.SetOutput(ui.Writer())
-	fingerprint := flags.StringP("fingerprint", "f", "", "Hub fingerprint (from its startup logs)")
+	key := flags.StringP("key", "k", "", "Hub key value (from its keypair) to authenticate as operator")
 	dns := flags.StringP("dns", "d", "", "Use custom DNS resolver")
 	tlsCA := flags.String("tls-ca", "", "CA PEM to verify the hub TLS certificate")
 	tlsCert := flags.String("tls-cert", "", "TLS client certificate to present to the hub (mTLS)")
@@ -61,8 +61,12 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	if flags.NArg() != 1 {
 		return fmt.Errorf("exactly 1 argument required (hub URL), got %d", flags.NArg())
 	}
-	if *fingerprint == "" {
-		return fmt.Errorf("a hub --fingerprint is required (see the hub startup logs)")
+	if *key == "" {
+		return fmt.Errorf("a hub --key is required to authenticate as operator")
+	}
+	signer, sErr := scrypt.SignerFromKey(*key)
+	if sErr != nil {
+		return fmt.Errorf("invalid hub key: %w", sErr)
 	}
 
 	tlsConfig, tErr := buildOperatorTLSConfig(*tlsCA, *tlsCert, *tlsKey)
@@ -73,7 +77,7 @@ func (c *AttachCommand) Run(ctx *ExecutionContext, args []string) error {
 	url := flags.Args()[0]
 	ui.PrintInfo("Attaching to hub %s", url)
 
-	hub, err := dialHub(url, *fingerprint, *dns, tlsConfig)
+	hub, err := dialHub(url, signer, *dns, tlsConfig)
 	if err != nil {
 		return err
 	}
@@ -231,10 +235,10 @@ func (c *HubsCommand) Run(ctx *ExecutionContext, args []string) error {
 
 	tw := new(tabwriter.Writer)
 	tw.Init(ui.Writer(), 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(tw, "\n\tHandle\tURL\tFingerprint\t\n")
-	_, _ = fmt.Fprintf(tw, "\t------\t---\t-----------\t\n")
+	_, _ = fmt.Fprintf(tw, "\n\tHandle\tURL\t\n")
+	_, _ = fmt.Fprintf(tw, "\t------\t---\t\n")
 	for _, hub := range hubs {
-		_, _ = fmt.Fprintf(tw, "\t%s\t%s\t%s\t\n", hub.handle, hub.rawURL, hub.fingerprint)
+		_, _ = fmt.Fprintf(tw, "\t%s\t%s\t\n", hub.handle, hub.rawURL)
 	}
 	_, _ = fmt.Fprintln(tw)
 	_ = tw.Flush()

@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"slider/pkg/scrypt"
 	"slider/pkg/session"
 	"slider/pkg/slog"
 )
@@ -29,7 +30,7 @@ func TestInt_OperatorClientAttachAndList(t *testing.T) {
 
 	op := newOperatorServer()
 
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		t.Fatalf("dialHub: %v", err)
 	}
@@ -66,15 +67,23 @@ func TestInt_OperatorClientAttachAndList(t *testing.T) {
 	}
 }
 
-// TestInt_OperatorClientFingerprintMismatch verifies the operator refuses a
-// hub whose fingerprint does not match.
-func TestInt_OperatorClientFingerprintMismatch(t *testing.T) {
+// TestInt_OperatorClientUnauthorizedKey verifies the hub rejects an operator
+// whose key does not match the hub's own key.
+func TestInt_OperatorClientUnauthorizedKey(t *testing.T) {
 	hub := newHeadlessHub(t)
 	ts := httptest.NewServer(hub.buildRouter())
 	defer ts.Close()
 
-	if _, err := dialHub(ts.URL, "SHA256:not-the-right-fingerprint", "", nil); err == nil {
-		t.Fatal("expected a fingerprint mismatch error")
+	otherKp, err := scrypt.NewServerKeyPair()
+	if err != nil {
+		t.Fatalf("key pair: %v", err)
+	}
+	otherSigner, sErr := scrypt.SignerFromKey(otherKp.PrivateKey)
+	if sErr != nil {
+		t.Fatalf("signer: %v", sErr)
+	}
+	if _, err := dialHub(ts.URL, otherSigner, "", nil); err == nil {
+		t.Fatal("expected an unauthorized key error")
 	}
 }
 
@@ -99,7 +108,7 @@ func TestInt_HubResolve(t *testing.T) {
 	defer ts.Close()
 
 	op := newOperatorServer()
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		t.Fatalf("dialHub: %v", err)
 	}
@@ -143,7 +152,7 @@ func TestInt_OperatorClientAutoDetachOnHubShutdown(t *testing.T) {
 	ts := httptest.NewServer(hub.buildRouter())
 
 	op := newOperatorServer()
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		ts.Close()
 		t.Fatalf("dialHub: %v", err)
@@ -186,7 +195,7 @@ func TestInt_OperatorClientAutoDetachOnFailedQuery(t *testing.T) {
 	ts := httptest.NewServer(hub.buildRouter())
 
 	op := newOperatorServer()
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		ts.Close()
 		t.Fatalf("dialHub: %v", err)

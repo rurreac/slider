@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,11 +25,6 @@ import (
 
 // handleOperatorWebSocket serves an operator (administration) connection to the
 // hub. Registered only in headless (hub) mode.
-//
-// The hub is the SSH server; the operator is the SSH client and verifies
-// the hub by its fingerprint. The hub does not yet require an
-// operator credential (bootstrap). The operator connection is a control link, not
-// a tracked session.
 func (s *server) handleOperatorWebSocket(w http.ResponseWriter, r *http.Request) {
 	upgrader := listener.DefaultWebSocketUpgrader
 	wsConn, err := upgrader.Upgrade(w, r, nil)
@@ -44,11 +40,10 @@ func (s *server) handleOperatorWebSocket(w http.ResponseWriter, r *http.Request)
 
 	netConn := sconn.WsConnToNetConn(wsConn)
 
-	// Operator auth is hub-fingerprint-only for now: the operator pins the
-	// hub host key; the hub requires no operator client auth.
+	// The hub authenticates the operator by key
 	opConf := *s.sshConf
-	opConf.NoClientAuth = true
-	opConf.PublicKeyCallback = nil
+	opConf.NoClientAuth = false
+	opConf.PublicKeyCallback = s.operatorKeyVerification
 
 	sshServerConn, newChan, reqChan, nErr := ssh.NewServerConn(netConn, &opConf)
 	if nErr != nil {
@@ -69,6 +64,16 @@ func (s *server) handleOperatorWebSocket(w http.ResponseWriter, r *http.Request)
 	s.operatorRequestLoop(reqChan, sshServerConn, remoteAddr)
 
 	s.DebugWith("Operator disconnected", slog.F("remote_addr", remoteAddr))
+}
+
+// operatorKeyVerification authorizes an operator whose offered public key
+// matches the hub's own key. Possession of the hub key is, equivalent
+// to operator (super-admin) access.
+func (s *server) operatorKeyVerification(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	if s.serverKey != nil && bytes.Equal(key.Marshal(), s.serverKey.PublicKey().Marshal()) {
+		return &ssh.Permissions{}, nil
+	}
+	return nil, fmt.Errorf("operator key not authorized")
 }
 
 // operatorRequestLoop answers operator global requests until the connection

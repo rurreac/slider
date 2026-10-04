@@ -37,7 +37,7 @@ func TestInt_HubConsoleSFTP(t *testing.T) {
 	defer ts.Close()
 
 	op := newOperatorServer()
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		t.Fatalf("dialHub: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestInt_HubHostInfoFetchedOnDial(t *testing.T) {
 	ts := httptest.NewServer(hub.buildRouter())
 	defer ts.Close()
 
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		t.Fatalf("dialHub: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestInt_HubConsoleExec(t *testing.T) {
 	defer ts.Close()
 
 	op := newOperatorServer()
-	c, err := dialHub(ts.URL, hub.fingerprint, "", nil)
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
 	if err != nil {
 		t.Fatalf("dialHub: %v", err)
 	}

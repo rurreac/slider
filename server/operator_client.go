@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +14,6 @@ import (
 	"slider/pkg/interpreter"
 	"slider/pkg/listener"
 	"slider/pkg/sconn"
-	"slider/pkg/scrypt"
 	"slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
@@ -31,21 +29,24 @@ func hubHandle(rawURL string) string {
 // hubConn is the operator's administration connection to a hub.
 // The operator is the SSH client; the hub is the SSH server.
 type hubConn struct {
-	handle      string
-	rawURL      string
-	fingerprint string
-	sshConn     ssh.Conn
-	closeFn     func()
-	closeOnce   sync.Once
+	handle string
+	rawURL string
+	// signer is the key the operator authenticated to the hub with. It is
+	// retained for a future reconnect path; nothing reads it yet.
+	signer    ssh.Signer
+	sshConn   ssh.Conn
+	closeFn   func()
+	closeOnce sync.Once
 
 	// hostInfo is the hub's own host identity. It is immutable for the life of
 	// the connection, so it is fetched once in dialHub and only read afterwards.
 	hostInfo interpreter.BaseInfo
 }
 
-// dialHub opens an operator connection to a hub's admin endpoint,
-// verifying the hub's SSH host key against the expected fingerprint. The
-// admin endpoint is a plain WebSocket upgrade (no slider proto negotiation).
+// dialHub opens an operator connection to a hub's admin endpoint. The operator
+// authenticates to the hub by presenting signer, whose key the hub matches
+// against its own. The admin endpoint is a plain WebSocket upgrade (no slider
+// proto negotiation).
 //
 // customDNS, when set, resolves the hub hostname through that DNS server and
 // dials the resulting IP, mirroring the "connect" command.
@@ -53,8 +54,9 @@ type hubConn struct {
 // tlsConfig controls the "wss" transport: when non-nil it is used as-is,
 // which lets the operator verify the hub certificate against a CA and, for a
 // hub that enforces mTLS, present a client certificate. When nil, TLS
-// verification is skipped (the SSH fingerprint still authenticates the hub).
-func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hubConn, error) {
+// verification is skipped. The operator does not authenticate the hub by SSH
+// host key; use mTLS for that.
+func dialHub(rawURL string, signer ssh.Signer, customDNS string, tlsConfig *tls.Config) (*hubConn, error) {
 	u, err := listener.ResolveURL(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid hub URL: %w", err)
@@ -65,8 +67,8 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 	}
 	wsURL.Path = listener.OperatorWsPath
 
-	if fingerprint == "" {
-		return nil, fmt.Errorf("a hub fingerprint is required (see the hub startup logs)")
+	if signer == nil {
+		return nil, fmt.Errorf("a hub key is required to authenticate as operator")
 	}
 
 	// Resolve the hub host through a custom DNS server when requested, dialing
@@ -101,7 +103,8 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 	netConn := sconn.WsConnToNetConn(wsConn)
 	clientConf := &ssh.ClientConfig{
 		User:            "operator",
-		HostKeyCallback: fingerprintHostKeyCallback(fingerprint),
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         conf.Timeout,
 	}
 	sshConn, chans, reqs, cErr := ssh.NewClientConn(netConn, wsURL.String(), clientConf)
@@ -130,10 +133,10 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 	}
 
 	hub := &hubConn{
-		handle:      hubHandle(u.String()),
-		rawURL:      u.String(),
-		fingerprint: fingerprint,
-		sshConn:     sshConn,
+		handle:  hubHandle(u.String()),
+		rawURL:  u.String(),
+		signer:  signer,
+		sshConn: sshConn,
 		closeFn: func() {
 			_ = sshConn.Close()
 			_ = wsConn.Close()
@@ -142,21 +145,6 @@ func dialHub(rawURL, fingerprint, customDNS string, tlsConfig *tls.Config) (*hub
 	}
 
 	return hub, nil
-}
-
-// fingerprintHostKeyCallback accepts only a hub whose host key matches
-// the expected fingerprint.
-func fingerprintHostKeyCallback(expected string) ssh.HostKeyCallback {
-	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		got, gErr := scrypt.GenerateFingerprint(key)
-		if gErr != nil {
-			return fmt.Errorf("failed to fingerprint hub key: %w", gErr)
-		}
-		if got != expected {
-			return fmt.Errorf("hub fingerprint mismatch: expected %s, got %s", expected, got)
-		}
-		return nil
-	}
 }
 
 // sessionCount asks the hub how many sessions it currently holds.

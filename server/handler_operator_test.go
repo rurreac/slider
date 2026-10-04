@@ -78,6 +78,7 @@ func dialOperator(t *testing.T, s *server, ts *httptest.Server) ssh.Conn {
 	netConn := sconn.WsConnToNetConn(wsConn)
 	clientConf := &ssh.ClientConfig{
 		User: "operator",
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(s.serverKey)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			got, gErr := scrypt.GenerateFingerprint(key)
 			if gErr != nil {
