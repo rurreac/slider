@@ -329,3 +329,67 @@ func RunServer(cfg *Config) {
 
 	s.Infof("Server down...")
 }
+
+// RunConsole starts an interactive Slider Console without a listener. It is a
+// server preset with "the server part" removed: no port is opened and no client
+// connections are served. Instead the operator drops straight into the Console
+// and reaches sessions by attaching to one or more hubs ("attach <hub_url>").
+func RunConsole(cfg *Config) {
+	log := slog.NewLogger("Console")
+
+	i, iErr := interpreter.NewInterpreter()
+	if iErr != nil {
+		log.Fatalf("%v", iErr)
+	}
+
+	if cfg.JsonLog {
+		log.WithJSON(true)
+	} else {
+		if i.ColorOn && !cfg.Colorless {
+			log.WithColors(true)
+		} else {
+			log.WithColors(false)
+		}
+	}
+	if cfg.CallerLog {
+		log.WithCallerInfo(true)
+	}
+	if lvErr := log.SetLevel(cfg.Verbose); lvErr != nil {
+		log.Fatalf("Wrong log level (%s): %v", cfg.Verbose, lvErr)
+		return
+	}
+
+	s := &server{
+		Logger: log,
+		sessionTrack: &sessionTrack{
+			Sessions: make(map[int64]*session.BidirectionalSession),
+		},
+		console: Console{
+			FirstRun: true,
+			History:  session.DefaultHistory,
+		},
+		certTrack: &scrypt.CertTrack{
+			Certs: make(map[int64]*scrypt.KeyPair),
+		},
+		urlRedirect:       &url.URL{},
+		serverInterpreter: i,
+	}
+
+	// The Console is interactive and requires a PTY; unlike a server, there is
+	// no headless fallback to run instead.
+	if !s.serverInterpreter.PtyOn {
+		s.Fatalf("This system does not support PTY; the Slider Console cannot run here")
+		return
+	}
+
+	s.Infof("Starting Slider Console; use \"attach\" to connect to a hub")
+
+	// The Console owns the whole program here. Unlike the embedded server
+	// console, there is no background logging to return to, so "bg" simply
+	// re-enters the Console and only "exit" terminates it.
+	for {
+		if out := s.NewConsole(); out == exitCmd {
+			break
+		}
+	}
+}

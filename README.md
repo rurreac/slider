@@ -234,6 +234,28 @@ Slider# help
   !command  Execute "command" in local shell (non-interactive)
 ```
 
+The Console is normally reached from a running Server by pressing `CTR^C`. The `console` command is a shortcut that
+opens the same Console standalone, without starting a Server: no listener is opened and no Client connections are served.
+It is meant to be used as an operator front-end, attaching to one or more hubs to control their sessions.
+
+```
+Runs a standalone Slider Console: a Server shortcut without the server part.
+
+No listener is opened and no Client connections are served. The Console starts
+immediately; use the "attach" command to connect to one or more hubs and control
+their sessions.
+
+Usage:
+  slider console [flags]
+
+Flags:
+      --caller-log       Display caller information in logs
+      --colorless        Disables logging colors
+  -h, --help             help for console
+      --json-log         Enables JSON formatted logging
+      --verbose string   Adds verbosity [debug|info|warn|error|off] (default "info")
+```
+
 #### Commands walk through
 
 ##### Sessions

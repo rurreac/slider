@@ -33,6 +33,49 @@ Because a hub serves TLS, --listener-cert and --listener-key are
 required; use the "cert" command to issue them. `, true)
 }
 
+// NewConsoleCommand creates the console cobra command: a Server shortcut with
+// "the server part" removed. It opens no listener and serves no clients; it
+// drops straight into the Slider Console, from which the operator attaches to
+// hubs ("attach <hub_url>") to control their sessions.
+func NewConsoleCommand() *cobra.Command {
+	var (
+		verbose   string
+		colorless bool
+		jsonLog   bool
+		callerLog bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "console",
+		Short: "Runs a standalone Slider Console",
+		Long: `Runs a standalone Slider Console: a Server shortcut without the server part.
+
+No listener is opened and no Client connections are served. The Console starts
+immediately; use the "attach" command to connect to one or more hubs and control
+their sessions.`,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			RunConsole(&Config{
+				Verbose:   verbose,
+				Colorless: colorless,
+				JsonLog:   jsonLog,
+				CallerLog: callerLog,
+			})
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&verbose, "verbose", "info", "Adds verbosity [debug|info|warn|error|off]")
+	cmd.Flags().BoolVar(&colorless, "colorless", false, "Disables logging colors")
+	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
+	if conf.Version == "development" {
+		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
+	}
+
+	return cmd
+}
+
 // newServerCommand builds the server command. Allows a hub preset.
 func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 	var (
