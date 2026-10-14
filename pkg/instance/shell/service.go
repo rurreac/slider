@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slider/pkg/slog"
 	"slider/pkg/types"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -25,6 +27,29 @@ type Service struct {
 	winChannels   map[net.Conn]chan []byte
 	mutex         sync.Mutex
 	useAltShell   bool
+	// exitStatus is the code the remote shell reported with its exit-status
+	// request, once it has; a shell channel that closes without one did not
+	// end on its own (the session or its hub went away).
+	exitStatus *uint32
+}
+
+// ExitStatus returns the exit code the shell reported, and whether it
+// reported one. It is set before Start returns, and reset by the next Start.
+func (s *Service) ExitStatus() (uint32, bool) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.exitStatus == nil {
+		return 0, false
+	}
+	return *s.exitStatus, true
+}
+
+// parseExitStatus decodes an exit-status request payload (RFC 4254 6.10: one uint32).
+func parseExitStatus(payload []byte) (uint32, bool) {
+	if len(payload) < 4 {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(payload[:4]), true
 }
 
 // ChannelOpener defines the interface for opening SSH channels and sending requests
@@ -135,6 +160,7 @@ func (s *Service) Start(conn net.Conn) error {
 	winChange := make(chan []byte, 10)
 	s.mutex.Lock()
 	s.winChannels[conn] = winChange
+	s.exitStatus = nil
 	s.mutex.Unlock()
 
 	defer func() {
@@ -229,11 +255,36 @@ func (s *Service) interactiveConnPipe(conn net.Conn, channelType string, payload
 		}
 	}()
 
-	// Handle requests from the SSH channel
-	go ssh.DiscardRequests(shellRequests)
+	// Handle requests from the SSH channel: the exit-status the shell sends
+	// when it ends is kept, everything else is declined as before.
+	reqsDone := make(chan struct{})
+	go func() {
+		defer close(reqsDone)
+		for req := range shellRequests {
+			if req.Type == conf.SSHRequestExitStatus {
+				if code, ok := parseExitStatus(req.Payload); ok {
+					s.mutex.Lock()
+					s.exitStatus = &code
+					s.mutex.Unlock()
+				}
+			}
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}()
 
 	// Pipe SSH channel with connection
 	_, _ = sio.PipeWithCancel(conn, sliderClientChannel)
 
+	// The exit-status request precedes the channel's close on the wire but is
+	// delivered on its own goroutine: let it land before reporting the end.
+	// Closing the channel ends the request stream; a peer that never
+	// completes the close does not hold the shell's end hostage.
+	_ = sliderClientChannel.Close()
+	select {
+	case <-reqsDone:
+	case <-time.After(time.Second):
+	}
 	return nil
 }
