@@ -180,12 +180,12 @@ func (s *server) replyJSON(req *ssh.Request, v any, remoteAddr string) {
 
 // projectOperatorSessionInfo builds a read-only OperatorSessionInfo summary
 // for an agent session. It returns false if the session is nil or an operator link.
-func projectOperatorSessionInfo(sess *session.BidirectionalSession) (types.OperatorSessionInfo, bool) {
+func (s *server) projectOperatorSessionInfo(sess *session.BidirectionalSession) (types.OperatorSessionInfo, bool) {
 	if sess == nil || sess.GetPeerRole().IsOperator() {
 		return types.OperatorSessionInfo{}, false
 	}
 	info := sess.GetPeerInfo()
-	_, fp := sess.GetCertInfo()
+	certID, fp := sess.GetCertInfo()
 	item := types.OperatorSessionInfo{
 		ID:       sess.GetID(),
 		Role:     sess.GetPeerRole().String(),
@@ -203,6 +203,9 @@ func projectOperatorSessionInfo(sess *session.BidirectionalSession) (types.Opera
 	if addr := sess.GetRemoteAddr(); addr != nil {
 		item.RemoteAddr = addr.String()
 	}
+	if s.authOn && certID != 0 {
+		item.CertID = certID
+	}
 	return item, true
 }
 
@@ -212,7 +215,7 @@ func (s *server) buildOperatorSessionList() []types.OperatorSessionInfo {
 	sessions := s.GetAllSessions()
 	list := make([]types.OperatorSessionInfo, 0, len(sessions))
 	for _, sess := range sessions {
-		if item, ok := projectOperatorSessionInfo(sess); ok {
+		if item, ok := s.projectOperatorSessionInfo(sess); ok {
 			list = append(list, item)
 		}
 	}
@@ -826,7 +829,7 @@ func (s *server) countOperatorSessionsLocked() int {
 // notifySessionAdded emits a session_added operator event once peer info is
 // populated for a tracked agent session.
 func (s *server) notifySessionAdded(biSession *session.BidirectionalSession) {
-	item, ok := projectOperatorSessionInfo(biSession)
+	item, ok := s.projectOperatorSessionInfo(biSession)
 	if !ok {
 		return
 	}

@@ -120,6 +120,12 @@ func dialOperator(t *testing.T, s *server, ts *httptest.Server) ssh.Conn {
 func TestInt_HubInventory(t *testing.T) {
 	s := newHeadlessHub(t)
 	injectAgent(s, "alice", "box1")
+	// The projection reports the cert-jar entry an agent authenticated with
+	// (only meaningful with client auth on).
+	s.authOn = true
+	for _, sess := range s.sessionTrack.Sessions {
+		sess.SetCertInfo(7, "fp")
+	}
 
 	ts := httptest.NewServer(s.buildRouter())
 	defer ts.Close()
@@ -149,6 +155,9 @@ func TestInt_HubInventory(t *testing.T) {
 	}
 	if len(list.Sessions) != 1 || list.Sessions[0].Hostname != "box1" || list.Sessions[0].User != "alice" || list.Sessions[0].HostID == "" {
 		t.Fatalf("unexpected session list: %+v", list.Sessions)
+	}
+	if list.Sessions[0].CertID != 7 {
+		t.Fatalf("expected cert_id 7, got %d", list.Sessions[0].CertID)
 	}
 }
 
@@ -675,7 +684,7 @@ func TestOperatorPushEvents_AuthAndIncompleteHandshake(t *testing.T) {
 		Arch:     "arm64",
 	})
 	added := readNextOperatorEvent(t, opReqs)
-	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "authed-box" || added.Count != 1 {
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "authed-box" || added.Session.CertID != 1 || added.Count != 1 {
 		t.Fatalf("unexpected added event: %+v", added)
 	}
 

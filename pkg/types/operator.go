@@ -17,6 +17,9 @@ type OperatorSessionInfo struct {
 	RemoteAddr string   `json:"remote_addr,omitempty"`
 	Active     bool     `json:"active"`
 	PtyOn      bool     `json:"pty_on"`
+	// CertID is the client-certificate jar entry the agent authenticated with,
+	// or 0 when the hub runs without client auth.
+	CertID int64 `json:"cert_id,omitempty"`
 }
 
 // OperatorSessionList is the reply payload to a session-list request.
