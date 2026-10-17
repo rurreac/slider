@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -531,26 +530,44 @@ func (s *server) handleOperatorRelayChannel(nc ssh.NewChannel, remoteAddr string
 	proxyChannel(opChan, opReqs, agentChan, agentReqs)
 }
 
-// proxyChannel relays data and channel requests between two SSH channels until
-// both close.
+// proxyChannel relays data and channel requests between the operator's channel
+// a and the agent's channel b until one side closes, or data has ended both
+// ways. A side's close ends its request stream, so a close is relayed only
+// once what that side sent last has been forwarded: a shell's exit-status
+// follows its EOF and precedes its close, and must reach the operator before
+// the operator's channel is closed. The agent side goes first, as that is the
+// direction such trailing requests travel; each drain is bounded so a peer
+// that never completes its close does not pin the relay.
 func proxyChannel(a ssh.Channel, aReqs <-chan *ssh.Request, b ssh.Channel, bReqs <-chan *ssh.Request) {
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(a, b)
-		_ = a.CloseWrite()
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(b, a)
-		_ = b.CloseWrite()
-	}()
-	go forwardChannelRequests(aReqs, b)
-	go forwardChannelRequests(bReqs, a)
-	wg.Wait()
-	_ = a.Close()
+	data := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(a, b); _ = a.CloseWrite(); data <- struct{}{} }()
+	go func() { _, _ = io.Copy(b, a); _ = b.CloseWrite(); data <- struct{}{} }()
+	aDone := make(chan struct{})
+	bDone := make(chan struct{})
+	go func() { forwardChannelRequests(aReqs, b); close(aDone) }()
+	go func() { forwardChannelRequests(bReqs, a); close(bDone) }()
+	select {
+	case <-aDone:
+	case <-bDone:
+	case <-data:
+		select {
+		case <-aDone:
+		case <-bDone:
+		case <-data:
+		}
+	}
 	_ = b.Close()
+	drainRequests(bDone)
+	_ = a.Close()
+	drainRequests(aDone)
+}
+
+// drainRequests waits for a request forwarder to end, bounded.
+func drainRequests(done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
 }
 
 // forwardChannelRequests forwards channel requests one way, preserving replies.

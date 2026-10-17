@@ -3,10 +3,10 @@ package shell
 import (
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"slider/pkg/conf"
-	"slider/pkg/sio"
 	"slider/pkg/slog"
 	"slider/pkg/types"
 	"sync"
@@ -274,17 +274,29 @@ func (s *Service) interactiveConnPipe(conn net.Conn, channelType string, payload
 		}
 	}()
 
-	// Pipe SSH channel with connection
-	_, _ = sio.PipeWithCancel(conn, sliderClientChannel)
-
-	// The exit-status request precedes the channel's close on the wire but is
-	// delivered on its own goroutine: let it land before reporting the end.
-	// Closing the channel ends the request stream; a peer that never
-	// completes the close does not hold the shell's end hostage.
-	_ = sliderClientChannel.Close()
+	// Pipe the connection with the channel. A shell that ends sends EOF,
+	// then its exit-status, then the channel's close, in that order on the
+	// wire. Closing our side the moment the EOF is read races the status
+	// through the hub (a close that lands first cuts the request off), so
+	// the shell's end is waited out instead: the channel stays open until
+	// the peer's close ends the request stream, with a bound for a peer
+	// that never completes it. The connection's end (the terminal went
+	// away) tears the channel down at once.
+	output := make(chan struct{})
+	go func() { _, _ = io.Copy(conn, sliderClientChannel); close(output) }()
+	input := make(chan struct{})
+	go func() { _, _ = io.Copy(sliderClientChannel, conn); close(input) }()
 	select {
-	case <-reqsDone:
-	case <-time.After(time.Second):
+	case <-output:
+		select {
+		case <-reqsDone:
+		case <-time.After(time.Second):
+		}
+	case <-input:
 	}
+	_ = sliderClientChannel.Close()
+	_ = conn.Close()
+	<-output
+	<-input
 	return nil
 }
