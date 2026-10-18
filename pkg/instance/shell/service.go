@@ -85,10 +85,8 @@ func (s *Service) Resize(cols, rows uint32) {
 		slog.F("cols", cols),
 		slog.F("rows", rows))
 
-	payload := ssh.Marshal(types.PtyRequest{
-		TermWidthCols:  cols,
-		TermHeightRows: rows,
-	})
+	// RFC 4254 6.7 window-change: cols, rows, width px, height px
+	payload := ssh.Marshal(struct{ Cols, Rows, Wpx, Hpx uint32 }{cols, rows, 0, 0})
 
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
