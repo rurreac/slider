@@ -90,6 +90,8 @@ func newInterpreterForConfig(cfg *Config) (*interpreter.Interpreter, error) {
 
 // RunClient starts a client with the given configuration
 func RunClient(cfg *Config) {
+	resetIgnoredSignals()
+
 	defer close(shutdown)
 
 	log := slog.NewLogger("Client")
