@@ -92,3 +92,23 @@ type OperatorRegistryList struct {
 	Enabled bool               `json:"enabled"`
 	Hosts   []OperatorHostInfo `json:"hosts"`
 }
+
+// OperatorConnectRequest is the payload of an operator-connect request. It tells
+// the hub to dial a listening client at URL (and optionally authenticate with a
+// jar certificate / custom transport), mirroring the hub console's "connect".
+type OperatorConnectRequest struct {
+	URL     string `json:"url"`
+	CertID  int64  `json:"cert_id,omitempty"`
+	DNS     string `json:"dns,omitempty"`
+	Proto   string `json:"proto,omitempty"`
+	TLSCert string `json:"tls_cert,omitempty"`
+	TLSKey  string `json:"tls_key,omitempty"`
+}
+
+// OperatorConnectResponse is the reply payload to an operator-connect request.
+// OK reports whether the hub established the session; Error carries the failure
+// reason (timeout, refused, self-connection, …) when it did not.
+type OperatorConnectResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}

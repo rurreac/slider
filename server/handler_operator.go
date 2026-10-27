@@ -98,6 +98,10 @@ func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, 
 			s.replyJSON(req, s.buildOperatorCAResp(), remoteAddr)
 		case conf.SSHRequestOperatorRegistryList:
 			s.replyJSON(req, s.buildOperatorRegistryList(), remoteAddr)
+		case conf.SSHRequestOperatorConnect:
+			// Dialling a listener can take until the connect timeout, so handle it
+			// off the request loop and reply once the outcome is known.
+			go s.handleOperatorConnect(req, remoteAddr)
 		case conf.SSHRequestKeepAlive:
 			if req.WantReply {
 				_ = req.Reply(true, nil)
@@ -109,6 +113,51 @@ func (s *server) operatorRequestLoop(reqs <-chan *ssh.Request, opConn ssh.Conn, 
 				_ = req.Reply(false, nil)
 			}
 		}
+	}
+}
+
+// handleOperatorConnect dials a listening client on this hub's behalf (the
+// operator-side counterpart of the console "connect" command) and reports the
+// outcome back to the operator. It runs off the request loop (see caller).
+func (s *server) handleOperatorConnect(req *ssh.Request, remoteAddr string) {
+	reply := func(ok bool, msg string) {
+		s.replyJSON(req, types.OperatorConnectResponse{OK: ok, Error: msg}, remoteAddr)
+	}
+
+	var r types.OperatorConnectRequest
+	if uErr := json.Unmarshal(req.Payload, &r); uErr != nil {
+		s.ErrorWith("Operator connect: bad payload",
+			slog.F("remote_addr", remoteAddr), slog.F("err", uErr))
+		reply(false, "invalid connect request")
+		return
+	}
+
+	cu, uErr := listener.ResolveURL(r.URL)
+	if uErr != nil {
+		reply(false, fmt.Sprintf("failed to resolve URL: %v", uErr))
+		return
+	}
+	proto := r.Proto
+	if proto == "" {
+		proto = conf.Proto
+	}
+
+	s.InfoWith("Operator requested connect to listener",
+		slog.F("remote_addr", remoteAddr), slog.F("target", cu.String()))
+
+	// Servers always connect to a listening client as operator.
+	notifier := make(chan error, 1)
+	go s.newConnector(cu, notifier, r.CertID, r.DNS, proto, r.TLSCert, r.TLSKey, conf.OperationGateway)
+
+	select {
+	case err := <-notifier:
+		if err != nil {
+			reply(false, err.Error())
+			return
+		}
+		reply(true, "")
+	case <-time.After(conf.Timeout):
+		reply(false, "connection timeout")
 	}
 }
 

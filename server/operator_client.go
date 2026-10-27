@@ -238,6 +238,28 @@ func (c *hubConn) listHosts() (types.OperatorRegistryList, error) {
 	return list, nil
 }
 
+// connectListener asks the hub to dial a listening client and adopt it as an
+// agent session. It blocks until the hub reports the outcome (bounded hub-side
+// by the connect timeout).
+func (c *hubConn) connectListener(r types.OperatorConnectRequest) error {
+	payload, mErr := json.Marshal(r)
+	if mErr != nil {
+		return mErr
+	}
+	ok, reply, err := c.sshConn.SendRequest(conf.SSHRequestOperatorConnect, true, payload)
+	if err != nil || !ok {
+		return fmt.Errorf("connect request failed (ok=%v): %v", ok, err)
+	}
+	var resp types.OperatorConnectResponse
+	if uErr := json.Unmarshal(reply, &resp); uErr != nil {
+		return fmt.Errorf("failed to decode connect response: %w", uErr)
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
+}
+
 func (c *hubConn) close() {
 	c.closeOnce.Do(func() {
 		if c.closeFn != nil {

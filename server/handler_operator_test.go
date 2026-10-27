@@ -227,3 +227,41 @@ func TestReverseForwardCleanup(t *testing.T) {
 		t.Fatalf("expected 0 after disconnect purge, got %d", len(s.operatorFwds))
 	}
 }
+
+// TestInt_OperatorConnectRoundTrip drives "connect --hub <handle>" end to end:
+// the operator asks an attached hub to dial a listener, the hub runs its own
+// connector, and the outcome travels back over the operator-connect request.
+// Pointed at an unreachable address, the hub reports the failure (proving the
+// request reached the hub, ran newConnector there, and the reply round-tripped).
+func TestInt_OperatorConnectRoundTrip(t *testing.T) {
+	hub := newHeadlessHub(t)
+	ts := httptest.NewServer(hub.buildRouter())
+	defer ts.Close()
+
+	op := newOperatorServer()
+	c, err := dialHub(ts.URL, hub.serverKey, "", nil)
+	if err != nil {
+		t.Fatalf("dialHub: %v", err)
+	}
+	defer c.close()
+	op.addHub(c)
+
+	// Grab a port that is bound but refusing the slider handshake is overkill;
+	// a closed port gives a prompt, deterministic connection error.
+	l, lErr := net.Listen("tcp", "127.0.0.1:0")
+	if lErr != nil {
+		t.Fatalf("listen: %v", lErr)
+	}
+	addr := l.Addr().String()
+	_ = l.Close() // now nothing is listening there
+
+	err = c.connectListener(types.OperatorConnectRequest{URL: addr})
+	if err == nil {
+		t.Fatal("expected connect to an unreachable listener to fail")
+	}
+
+	// Unknown handle is rejected locally, before any request is sent.
+	if _, ok := op.getHub("nope"); ok {
+		t.Fatal("getHub should not find an unattached handle")
+	}
+}

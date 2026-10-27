@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slider/pkg/conf"
 	"slider/pkg/listener"
+	"slider/pkg/types"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -36,6 +37,7 @@ func (c *ConnectCommand) Run(ctx *ExecutionContext, args []string) error {
 	cProto := connectFlags.StringP("proto", "p", conf.Proto, "Use custom proto")
 	cTlsCert := connectFlags.StringP("tls-cert", "t", "", "Use custom client TLS certificate")
 	cTlsKey := connectFlags.StringP("tls-key", "k", "", "Use custom client TLS key")
+	cHub := connectFlags.StringP("hub", "H", "", "Target an attached hub handle instead of the local hub")
 
 	connectFlags.Usage = func() {
 		_, _ = fmt.Fprintf(ui.Writer(), "%s\n", connectDesc)
@@ -60,6 +62,19 @@ func (c *ConnectCommand) Run(ctx *ExecutionContext, args []string) error {
 	cu, uErr := listener.ResolveURL(clientURL)
 	if uErr != nil {
 		return fmt.Errorf("failed to resolve URL: %w", uErr)
+	}
+
+	// --hub targets an attached hub: instruct it to dial the listener itself,
+	// instead of connecting from the local hub.
+	if *cHub != "" {
+		return runConnectOnHub(ctx, *cHub, types.OperatorConnectRequest{
+			URL:     cu.String(),
+			CertID:  *cCert,
+			DNS:     *cDNS,
+			Proto:   *cProto,
+			TLSCert: *cTlsCert,
+			TLSKey:  *cTlsKey,
+		})
 	}
 
 	// Servers always connect to a listening client as operator
@@ -95,4 +110,23 @@ func (c *ConnectCommand) Run(ctx *ExecutionContext, args []string) error {
 			return fmt.Errorf("connection timeout")
 		}
 	}
+}
+
+// runConnectOnHub instructs an attached hub to connect to a listening client,
+// so an operator can drive a remote hub's "connect" by handle.
+func runConnectOnHub(ctx *ExecutionContext, handle string, r types.OperatorConnectRequest) error {
+	svr := ctx.getServer()
+	ui := ctx.UI()
+
+	hub, ok := svr.getHub(handle)
+	if !ok {
+		return fmt.Errorf("no attached hub with handle %q", handle)
+	}
+
+	ui.PrintInfo("Instructing hub %s to connect to %s (Timeout: %s)", handle, r.URL, conf.Timeout)
+	if err := hub.connectListener(r); err != nil {
+		return fmt.Errorf("connection failed: %w", err)
+	}
+	ui.PrintSuccess("Connection established on hub %s", handle)
+	return nil
 }

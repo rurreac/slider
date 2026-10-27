@@ -64,6 +64,11 @@ const (
 	// SSHRequestOperatorHostInfo asks the hub for its own host identity
 	// (reply -> types.OperatorHubInfo), used to drive a hub SFTP console.
 	SSHRequestOperatorHostInfo = "operator-host-info"
+	// SSHRequestOperatorConnect instructs the hub to dial a listening client and
+	// adopt it as an agent session, so an operator can target a specific hub with
+	// "connect --hub <handle>".
+	//   payload types.OperatorConnectRequest, reply -> types.OperatorConnectResponse
+	SSHRequestOperatorConnect = "operator-connect"
 )
 
 // Forwarding Protocols
