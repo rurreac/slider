@@ -206,6 +206,9 @@ func (s *server) projectOperatorSessionInfo(sess *session.BidirectionalSession) 
 	if s.authOn && certID != 0 {
 		item.CertID = certID
 	}
+	if pid := sess.GetParentSessionID(); pid != 0 {
+		item.ParentSessionID = pid
+	}
 	return item, true
 }
 

@@ -20,6 +20,11 @@ type OperatorSessionInfo struct {
 	// CertID is the client-certificate jar entry the agent authenticated with,
 	// or 0 when the hub runs without client auth.
 	CertID int64 `json:"cert_id,omitempty"`
+	// ParentSessionID is the hub-side session ID of the relay that tunneled this
+	// connection, or 0 when the agent connected directly. A relayed agent
+	// reaches the hub over an SSH channel with no peer address, so its
+	// RemoteAddr is a stub; this names the proxy that forwarded it.
+	ParentSessionID int64 `json:"parent_session_id,omitempty"`
 }
 
 // OperatorSessionList is the reply payload to a session-list request.

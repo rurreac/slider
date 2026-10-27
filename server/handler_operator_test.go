@@ -247,6 +247,66 @@ func TestReverseForwardCleanup(t *testing.T) {
 	}
 }
 
+// TestInt_RelayedSessionReportsParent verifies that a relay-tunneled session
+// carries the proxy's session ID as parent_session_id in the operator list,
+// while a directly-connected agent reports none. This is what lets an operator
+// tell which proxy forwarded an otherwise address-less (127.0.0.1:0) session.
+func TestInt_RelayedSessionReportsParent(t *testing.T) {
+	s := newHeadlessHub(t)
+
+	// The proxy agent (a relay) connects directly.
+	proxyInterp := &interpreter.Interpreter{BaseInfo: interpreter.BaseInfo{
+		User: "root", Hostname: "app-python", System: "linux", Arch: "arm64",
+	}}
+	proxy := session.NewServerFromClientSession(s.Logger, nil, nil, nil, proxyInterp, "10.0.0.5", nil)
+	proxy.SetPeerInfo(proxyInterp.BaseInfo)
+	proxy.SetPeerRole(session.AgentConnector)
+	s.sessionTrack.Sessions[proxy.GetID()] = proxy
+
+	// A downstream agent tunneled through the proxy: it reaches the hub over an
+	// SSH channel (stub remote addr) with the proxy recorded as its parent.
+	dbInterp := &interpreter.Interpreter{BaseInfo: interpreter.BaseInfo{
+		User: "root", Hostname: "db-postgres", System: "linux", Arch: "arm64",
+	}}
+	db := session.NewServerFromClientSession(s.Logger, nil, nil, nil, dbInterp, "127.0.0.1:0", nil)
+	db.SetPeerInfo(dbInterp.BaseInfo)
+	db.SetPeerRole(session.AgentConnector)
+	db.SetParentSessionID(proxy.GetID())
+	s.sessionTrack.Sessions[db.GetID()] = db
+
+	ts := httptest.NewServer(s.buildRouter())
+	defer ts.Close()
+	sshConn := dialOperator(t, s, ts)
+	defer func() { _ = sshConn.Close() }()
+
+	ok, reply, err := sshConn.SendRequest(conf.SSHRequestOperatorSessionList, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("session-list failed: ok=%v err=%v", ok, err)
+	}
+	var list types.OperatorSessionList
+	if uErr := json.Unmarshal(reply, &list); uErr != nil {
+		t.Fatalf("decode list: %v", uErr)
+	}
+
+	var dbInfo *types.OperatorSessionInfo
+	for i := range list.Sessions {
+		switch list.Sessions[i].Hostname {
+		case "db-postgres":
+			dbInfo = &list.Sessions[i]
+		case "app-python":
+			if list.Sessions[i].ParentSessionID != 0 {
+				t.Fatalf("direct agent should have no parent, got %d", list.Sessions[i].ParentSessionID)
+			}
+		}
+	}
+	if dbInfo == nil {
+		t.Fatalf("db-postgres session not in list: %+v", list.Sessions)
+	}
+	if dbInfo.ParentSessionID != proxy.GetID() {
+		t.Fatalf("expected parent_session_id %d, got %d", proxy.GetID(), dbInfo.ParentSessionID)
+	}
+}
+
 // TestInt_OperatorConnectRoundTrip drives "connect --hub <handle>" end to end:
 // the operator asks an attached hub to dial a listener, the hub runs its own
 // connector, and the outcome travels back over the operator-connect request.
@@ -731,7 +791,7 @@ func TestOperatorPushEvents_RelaySession(t *testing.T) {
 	})
 
 	added := readNextOperatorEvent(t, opReqs)
-	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "pivot-node" || added.Count != 1 {
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "pivot-node" || added.Session.ParentSessionID != 99 || added.Count != 1 {
 		t.Fatalf("unexpected relay added event: %+v", added)
 	}
 
