@@ -53,24 +53,26 @@ func TestValidateShellCwd(t *testing.T) {
 
 func TestPrepareShellCommand(t *testing.T) {
 	sess := NewTestSession(2).Build()
-	if _, _, err := sess.prepareShellCommand(false, nil, ""); err == nil {
+	if _, _, err := sess.prepareShellCommand(false, false, nil, ""); err == nil {
 		t.Fatal("expected error when localInterpreter is nil")
 	}
 
 	sess.localInterpreter = &interpreter.Interpreter{
-		Shell:        "/bin/zsh",
+		Shell:        "/bin/sh",
 		ShellArgs:    []string{"-i"},
-		AltShell:     "/bin/sh",
+		AltShell:     "/bin/dash",
 		AltShellArgs: []string{"-s"},
+		AdvShell:     "/bin/zsh",
+		AdvShellArgs: []string{"-i"},
 	}
 
 	dir := t.TempDir()
-	cmd, sh, err := sess.prepareShellCommand(false, []string{"FOO=bar"}, dir)
+	cmd, sh, err := sess.prepareShellCommand(false, false, []string{"FOO=bar"}, dir)
 	if err != nil {
 		t.Fatalf("prepareShellCommand failed: %v", err)
 	}
-	if sh != "/bin/zsh" {
-		t.Fatalf("shell = %q, want /bin/zsh", sh)
+	if sh != "/bin/sh" {
+		t.Fatalf("shell = %q, want /bin/sh", sh)
 	}
 	if cmd.Dir != dir {
 		t.Fatalf("cmd.Dir = %q, want %q", cmd.Dir, dir)
@@ -82,12 +84,23 @@ func TestPrepareShellCommand(t *testing.T) {
 		t.Fatalf("did not expect %s in cmd.Env", conf.SliderCwdEnvVar)
 	}
 
-	altCmd, altSh, err := sess.prepareShellCommand(true, nil, "")
+	advCmd, advSh, err := sess.prepareShellCommand(false, true, nil, dir)
+	if err != nil {
+		t.Fatalf("prepareShellCommand(adv) failed: %v", err)
+	}
+	if advSh != "/bin/zsh" {
+		t.Fatalf("adv shell = %q, want /bin/zsh", advSh)
+	}
+	if advCmd.Dir != dir {
+		t.Fatalf("advCmd.Dir = %q, want %q", advCmd.Dir, dir)
+	}
+
+	altCmd, altSh, err := sess.prepareShellCommand(true, true, nil, "")
 	if err != nil {
 		t.Fatalf("prepareShellCommand(alt) failed: %v", err)
 	}
-	if altSh != "/bin/sh" {
-		t.Fatalf("alt shell = %q, want /bin/sh", altSh)
+	if altSh != "/bin/dash" {
+		t.Fatalf("alt shell = %q, want /bin/dash", altSh)
 	}
 	if altCmd.Dir != "" {
 		t.Fatalf("altCmd.Dir = %q, want \"\"", altCmd.Dir)

@@ -48,6 +48,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 	// Collect environment variables
 	var envVars []string
 	var useAltShell bool
+	var useAdvShell bool
 	var cwd string
 	for envBytes := range envChange {
 		var kv struct{ Key, Value string }
@@ -66,6 +67,12 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 			s.logger.DebugWith("Received initial working directory",
 				slog.F("session_id", s.sessionID),
 				slog.F("cwd", cwd))
+			continue
+		}
+		if kv.Key == conf.SliderAdvShellEnvVar {
+			if kv.Value == "true" {
+				useAdvShell = true
+			}
 			continue
 		}
 		envVars = append(envVars, fmt.Sprintf("%s=%s", kv.Key, kv.Value))
@@ -89,7 +96,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 	var exitCode int
 	var eErr error
 	if s.peerBaseInfo.PtyOn {
-		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell, cwd)
+		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell, useAdvShell, cwd)
 	} else {
 		// Drain window change channel if not using PTY
 		go func() {
@@ -97,7 +104,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 			}
 		}()
 
-		exitCode, eErr = s.executeShellWithoutPty(sshChan, envVars, useAltShell, cwd)
+		exitCode, eErr = s.executeShellWithoutPty(sshChan, envVars, useAltShell, useAdvShell, cwd)
 	}
 
 	// Send exit status
@@ -135,6 +142,7 @@ func (s *BidirectionalSession) validateShellCwd(cwd string) string {
 // prepareShellCommand resolves the local shell binary/args and configures Env and Dir.
 func (s *BidirectionalSession) prepareShellCommand(
 	useAltShell bool,
+	useAdvShell bool,
 	envVars []string,
 	cwd string,
 ) (*exec.Cmd, string, error) {
@@ -146,6 +154,9 @@ func (s *BidirectionalSession) prepareShellCommand(
 	if useAltShell && s.localInterpreter.AltShell != "" {
 		shell = s.localInterpreter.AltShell
 		args = s.localInterpreter.AltShellArgs
+	} else if useAdvShell && s.localInterpreter.AdvShell != "" {
+		shell = s.localInterpreter.AdvShell
+		args = s.localInterpreter.AdvShellArgs
 	}
 	cmd := exec.Command(shell, args...)
 	cmd.Env = append(os.Environ(), envVars...)
@@ -161,9 +172,10 @@ func (s *BidirectionalSession) executeShellWithPty(
 	winChange <-chan []byte,
 	envVars []string,
 	useAltShell bool,
+	useAdvShell bool,
 	cwd string,
 ) (int, error) {
-	cmd, shell, err := s.prepareShellCommand(useAltShell, envVars, cwd)
+	cmd, shell, err := s.prepareShellCommand(useAltShell, useAdvShell, envVars, cwd)
 	if err != nil {
 		return 255, err
 	}
@@ -267,9 +279,10 @@ func (s *BidirectionalSession) executeShellWithoutPty(
 	channel ssh.Channel,
 	envVars []string,
 	useAltShell bool,
+	useAdvShell bool,
 	cwd string,
 ) (int, error) {
-	cmd, shell, err := s.prepareShellCommand(useAltShell, envVars, cwd)
+	cmd, shell, err := s.prepareShellCommand(useAltShell, useAdvShell, envVars, cwd)
 	if err != nil {
 		return 255, err
 	}

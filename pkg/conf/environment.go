@@ -16,6 +16,8 @@ const (
 
 	// Use alternate shell if "true"
 	SliderAltShellEnvVar = "S_ALT_SHELL"
+	// Use advanced interactive shell if "true"
+	SliderAdvShellEnvVar = "S_ADV_SHELL"
 	// Request PTY for exec if "true"
 	SliderExecPtyEnvVar = "S_EXEC_PTY"
 	// Close environment variables if "true"

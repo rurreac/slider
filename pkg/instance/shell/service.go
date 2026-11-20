@@ -28,6 +28,7 @@ type Service struct {
 	winChannels   map[net.Conn]chan []byte
 	mutex         sync.Mutex
 	useAltShell   bool
+	useAdvShell   bool
 	// exitStatus is the code the remote shell reported with its exit-status
 	// request, once it has; a shell channel that closes without one did not
 	// end on its own (the session or its hub went away).
@@ -172,10 +173,11 @@ func (s *Service) Start(conn net.Conn) error {
 	}()
 
 	s.mutex.Lock()
-	envVars := make([]struct{ Key, Value string }, 0, len(s.envVarList)+3)
+	envVars := make([]struct{ Key, Value string }, 0, len(s.envVarList)+4)
 	envVars = append(envVars, s.envVarList...)
 	initCwd := s.initCwd
 	useAltShell := s.useAltShell
+	useAdvShell := s.useAdvShell
 	s.mutex.Unlock()
 
 	if initCwd != "" {
@@ -189,6 +191,14 @@ func (s *Service) Start(conn net.Conn) error {
 	if useAltShell {
 		envVars = append(envVars, struct{ Key, Value string }{
 			Key:   conf.SliderAltShellEnvVar,
+			Value: "true",
+		})
+	}
+
+	// Request advanced interactive shell if enabled
+	if useAdvShell {
+		envVars = append(envVars, struct{ Key, Value string }{
+			Key:   conf.SliderAdvShellEnvVar,
 			Value: "true",
 		})
 	}
@@ -227,7 +237,16 @@ func (s *Service) SetInteractiveOn(interactiveOn bool) {
 
 // SetUseAltShell sets whether to use the alternate shell
 func (s *Service) SetUseAltShell(useAlt bool) {
+	s.mutex.Lock()
 	s.useAltShell = useAlt
+	s.mutex.Unlock()
+}
+
+// SetUseAdvShell sets whether to request the agent's advanced interactive shell
+func (s *Service) SetUseAdvShell(useAdv bool) {
+	s.mutex.Lock()
+	s.useAdvShell = useAdv
+	s.mutex.Unlock()
 }
 
 // SetInitCwd sets the initial working directory for the next shell connection

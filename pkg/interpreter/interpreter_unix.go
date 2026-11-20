@@ -29,6 +29,8 @@ type Interpreter struct {
 	AltShellSeparator string   `json:"AltShellSeparator"`
 	AltShellArgs      []string `json:"AltShellArgs"`
 	AltShellExecArgs  []string `json:"AltShellExecArgs"`
+	AdvShell          string   `json:"AdvShell,omitempty"`
+	AdvShellArgs      []string `json:"AdvShellArgs,omitempty"`
 }
 
 type unixPty struct {
@@ -90,6 +92,35 @@ func findNixShell() string {
 	return ""
 }
 
+var advUnixShells = []string{
+	"/bin/zsh",
+	"/usr/bin/zsh",
+	"/bin/bash",
+	"/usr/bin/bash",
+	"/bin/fish",
+	"/usr/bin/fish",
+}
+
+func findAdvUnixShell(envShell string, ptyOn bool, fallback string) string {
+	if !ptyOn {
+		return fallback
+	}
+	if envShell != "" {
+		base := filepath.Base(envShell)
+		if (base == "zsh" || base == "bash" || base == "fish") {
+			if _, err := os.Stat(envShell); err == nil {
+				return envShell
+			}
+		}
+	}
+	for _, sh := range advUnixShells {
+		if _, err := os.Stat(sh); err == nil {
+			return sh
+		}
+	}
+	return fallback
+}
+
 func findSafeShell() string {
 	for _, sh := range safeShells {
 		if _, err := os.Stat(sh); !os.IsNotExist(err) {
@@ -146,6 +177,9 @@ func NewInterpreter() (*Interpreter, error) {
 	i.AltShellSeparator = shellSeparator
 	i.AltShellArgs = []string{}
 	i.AltShellExecArgs = cmdArgs
+
+	i.AdvShell = findAdvUnixShell(os.Getenv("SHELL"), i.PtyOn, i.Shell)
+	i.AdvShellArgs = []string{"-i"}
 
 	if i.Shell == "" {
 		return nil, fmt.Errorf("can not find a suitable shell on system %s", i.System)

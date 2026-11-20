@@ -40,6 +40,8 @@ type Interpreter struct {
 	AltShellSeparator string   `json:"AltShellSeparator"`
 	AltShellArgs      []string `json:"AltShellArgs"`
 	AltShellExecArgs  []string `json:"AltShellExecArgs"`
+	AdvShell          string   `json:"AdvShell,omitempty"`
+	AdvShellArgs      []string `json:"AdvShellArgs,omitempty"`
 	inputModes        uint32
 	outputModes       uint32
 }
@@ -187,6 +189,17 @@ func NewInterpreter() (*Interpreter, error) {
 	i.AltShellSeparator = pShellSeparator
 	i.AltShellArgs = pShellArgs
 	i.AltShellExecArgs = pShellExecArgs
+
+	if pwsh, err := exec.LookPath("pwsh.exe"); err == nil {
+		i.AdvShell = pwsh
+		i.AdvShellArgs = []string{"-NoLogo"}
+	} else if ps, err := exec.LookPath("powershell.exe"); err == nil {
+		i.AdvShell = ps
+		i.AdvShellArgs = []string{"-NoLogo"}
+	} else {
+		i.AdvShell = i.AltShell
+		i.AdvShellArgs = i.AltShellArgs
+	}
 
 	// Capture binary path
 	if exe, err := os.Executable(); err == nil {
