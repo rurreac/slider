@@ -4,3 +4,4 @@ dist
 build
 server/cmd/build
 client/cmd/build
+.DS_Store

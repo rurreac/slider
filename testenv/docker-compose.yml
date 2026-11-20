@@ -1,0 +1,345 @@
+# Slider multi-hub docker-compose test environment.
+#
+# Three hubs (each Alpine, with TLS + auth and an exposed host port) plus agents
+# running on a mix of base images, so an operator client on the host has real,
+# heterogeneous sessions to attach to and drive.
+#
+# The Slider agent is a single static Go binary, so one linux build runs
+# unchanged on musl (Alpine), glibc (Ubuntu, Fedora, Arch, Debian) and the
+# nginx/python/postgres bases used for the hub3 infrastructure.
+#
+# Layout:
+#   hub1, hub2  -> a spread of minimal distros (ubuntu, fedora, alpine, kali)
+#   hub3        -> a small web / app / db infrastructure on segmented networks
+#
+# Usage:
+#   cd testenv
+#   docker compose up --build          # hubs + agents
+# or, from repo root:
+#   make testenv-up                    # build + start detached
+#   make testenv-down                  # stop and remove
+#
+# Host-exposed hub ports:  hub1 -> 8441, hub2 -> 8442, hub3 -> 8443
+# Per-hub state (CA, keys, cert jar, client.key) lands in ./data/<hub>; the hub
+# key lives there too, so each hub's fingerprint is stable across restarts and
+# rebuilds (the data dir is a bind mount, untouched by image builds).
+
+x-hub-build: &hub-build
+  context: ..
+  dockerfile: testenv/Dockerfile
+  target: hub
+
+services:
+  # ---- Hubs (always Alpine) -------------------------------------------------
+  hub1:
+    build: *hub-build
+    image: slider-hub
+    hostname: hub1
+    environment: { HUB_NAME: hub1, VERBOSE: info }
+    volumes: ["./data/hub1:/data"]
+    ports: ["8441:8080"]
+    networks: [slider]
+
+  hub2:
+    build: *hub-build
+    image: slider-hub
+    hostname: hub2
+    environment: { HUB_NAME: hub2, VERBOSE: info }
+    # The listener certs are mounted read-only so an operator's "connect -H hub2
+    # ... --tls-cert /certs/hub-client.crt --tls-key /certs/hub-client.key" can
+    # present the client cert the mTLS listener demands (this hub runs the connector).
+    volumes:
+      - "./data/hub2:/data"
+      - "certs:/certs:ro"
+    ports: ["8442:8080"]
+    networks: [slider]
+
+  hub3:
+    build: *hub-build
+    image: slider-hub
+    hostname: hub3
+    environment: { HUB_NAME: hub3, VERBOSE: info }
+    volumes: ["./data/hub3:/data"]
+    ports: ["8443:8080"]
+    networks: [slider]
+
+  # ---- hub1 + hub2 agents: a spread of minimal distros ----------------------
+  hub1-agent-ubuntu:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "ubuntu:24.04" }
+    image: slider-agent-ubuntu
+    depends_on: [hub1]
+    environment: { HUB_HOST: hub1, TAGS: "dev,linux,ubuntu" }
+    volumes: ["./data/hub1:/data"]
+    networks: [slider]
+    restart: unless-stopped
+
+  hub1-agent-fedora:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "fedora:41" }
+    image: slider-agent-fedora
+    depends_on: [hub1]
+    environment: { HUB_HOST: hub1, TAGS: "dev,linux,fedora" }
+    volumes: ["./data/hub1:/data"]
+    networks: [slider]
+    restart: unless-stopped
+
+  hub2-agent-alpine:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "alpine:3.20" }
+    image: slider-agent-alpine
+    depends_on: [hub2]
+    environment: { HUB_HOST: hub2, TAGS: "staging,linux,alpine" }
+    volumes: ["./data/hub2:/data"]
+    networks: [slider]
+    restart: unless-stopped
+
+  hub2-agent-kali:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "kalilinux/kali-rolling:latest" }
+    image: slider-agent-kali
+    depends_on: [hub2]
+    environment: { HUB_HOST: hub2, TAGS: "sec,pentest,kali" }
+    volumes: ["./data/hub2:/data"]
+    networks: [slider]
+    restart: unless-stopped
+
+  # ---- Listener-mode agents (the hub dials out to them) ---------------------
+  # Unlike the agents above, these do NOT call home: they listen and wait for a
+  # hub to connect out to them (role agent/l). Trigger it from an operator
+  # attached to the hub with the `connect --hub` command. Three flavours, in
+  # rising order of what the hub must present:
+  #   connect -H hub1 http://hub1-agent-listener:8081
+  #       plain ws, no TLS, no auth.
+  #   connect -H hub2 https://hub2-agent-listener-mtls:8081 --cert-id 2 \
+  #           --tls-cert /certs/hub-client.crt --tls-key /certs/hub-client.key
+  #       TLS (wss) + mTLS (the listener verifies the hub client cert) AND slider
+  #       auth: it pins the hub's cert-jar entry #2, so the hub must dial --cert-id 2.
+  #   connect -H hub3 http://web-nginx/slider --cert-id 1
+  #       plain http behind nginx: nginx reverse-proxies /slider to a slider http
+  #       listener on 127.0.0.1. No TLS/mTLS; slider auth only -- it pins cert-jar
+  #       entry #1, so the hub must dial --cert-id 1.
+  hub1-agent-listener:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "debian:12-slim" }
+    image: slider-agent-listener
+    hostname: hub1-agent-listener
+    environment: { LISTENER: "1", LISTEN_PORT: "8081", TAGS: "dev,listener,debian" }
+    networks: [slider]
+    restart: unless-stopped
+
+  # One-shot: mint the throwaway listener certs (hub2 server cert, the mTLS
+  # CA, and the hub client cert) into the shared `certs` volume before the TLS
+  # listener and hub2 use them.
+  listener-certgen:
+    image: alpine:3.20
+    command: sh -c "apk add --no-cache openssl >/dev/null && sh /gen-listener-certs.sh /certs"
+    volumes:
+      - "certs:/certs"
+      - "./gen-listener-certs.sh:/gen-listener-certs.sh:ro"
+    restart: "no"
+
+  # TLS (wss) listener that also requires & verifies the connecting hub's client
+  # certificate (mTLS): LISTENER_CA turns on client-cert verification against the
+  # shared test CA. (A TLS listener without a CA is not currently supported by the
+  # slider client CLI, which requires --listener-cert/-key/-ca together.)
+  hub2-agent-listener-mtls:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "alpine:3.20" }
+    image: slider-agent-listener-mtls
+    hostname: hub2-agent-listener-mtls
+    depends_on:
+      hub2: { condition: service_started }
+      listener-certgen: { condition: service_completed_successfully }
+    # mTLS (LISTENER_CA) + slider auth: LISTENER_PIN_CERT=2 pins hub2's cert-jar
+    # entry #2, read from hub2's jar (mounted read-only at /data), so the hub must
+    # dial with --cert-id 2.
+    environment:
+      LISTENER: "1"
+      LISTEN_PORT: "8081"
+      LISTENER_CERT: /certs/hub2-server.crt
+      LISTENER_KEY: /certs/hub2-server.key
+      LISTENER_CA: /certs/ca.crt
+      LISTENER_PIN_CERT: "2"
+      TAGS: "staging,listener,mtls"
+    volumes:
+      - "certs:/certs:ro"
+      - "./data/hub2:/data:ro"                                             # hub2 cert-jar #2 fingerprint
+    networks: [slider]
+    restart: unless-stopped
+
+  # ---- hub3: a real, working web / app / db environment ---------------------
+  # A genuine three-tier app -- each tier runs its ACTUAL software and a slider
+  # agent alongside it (see entrypoint-service.sh), so the topology both works as
+  # an app and is drivable over slider. `slider` is the management plane (every
+  # agent calls home on it); web_net and db_net are the data plane.
+  #
+  #   browser -> web-frontend (nginx) --web_net--> app-python --db_net--> db-postgres
+  #                                                                        (primary)
+  #                                                              replica_net |  (isolated)
+  #                                                                          v
+  #                                                               db-postgres-replica
+  #
+  #   - web-frontend serves a page and proxies /api to app-python; it is on
+  #     web_net only, so it cannot reach the database directly (the app bridges).
+  #   - app-python reads the widgets table from the primary. Both the frontend
+  #     and the app are on the `slider` net and call hub3 directly; the database
+  #     tiers are not, and tunnel out through the app's relay.
+  #   - db-postgres is the seeded primary; db-postgres-replica is a real streaming
+  #     hot standby, isolated on replica_net so only the primary can reach it.
+  # Plus web-nginx, a separate listener the hub dials into (below), unrelated to
+  # the app flow.
+  # web-nginx: the hub3 listener behind nginx. Instead of calling home, this nginx
+  # container runs a slider http listener on 127.0.0.1:8081 (local interface only)
+  # and reverse-proxies the /slider path to it on :80. Everything is plain http --
+  # no TLS, no mTLS. Authentication is slider's own: it pins the hub's cert-jar
+  # entry #1 fingerprint, so the hub must dial with --cert-id 1. The hub reaches it
+  # over the `slider` net; see entrypoint-nginx-listener.sh.
+  hub3-web:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "nginx:1.27-alpine" }
+    image: slider-agent-web
+    hostname: web-nginx
+    depends_on: [hub3]
+    entrypoint: ["/bin/sh", "/entrypoint-nginx-listener.sh"]
+    environment: { VERBOSE: info, TAGS: "prod,listener,nginx" }
+    volumes:
+      - "./data/hub3:/data:ro"                                             # hub3 cert-jar #1 fingerprint
+      - "./entrypoint-nginx-listener.sh:/entrypoint-nginx-listener.sh:ro"
+    networks: [slider, web_net]
+    restart: unless-stopped
+
+  # web-frontend: the "real app" frontend. nginx serves a page and reverse-proxies
+  # /api to app-python; a slider agent runs alongside (ROLE=frontend) and calls
+  # the hub directly. On web_net with the app; no db_net, so the frontend cannot
+  # reach the database directly. It starts after app-python because nginx
+  # resolves the proxy_pass upstream at startup and refuses to start if the name
+  # does not exist yet.
+  hub3-frontend:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "nginx:1.27-alpine" }
+    image: slider-agent-web
+    hostname: web-frontend
+    depends_on: [hub3, hub3-app]
+    entrypoint: ["/bin/sh", "/entrypoint-service.sh"]
+    environment: { ROLE: frontend, HUB_HOST: hub3, TAGS: "prod,web,frontend" }
+    volumes:
+      - "./data/hub3:/data"
+      - "./entrypoint-service.sh:/entrypoint-service.sh:ro"
+    ports: ["8088:80"]   # open http://localhost:8088 to see the app
+    networks: [slider, web_net]
+    restart: unless-stopped
+
+  # app-python: the API tier. A small HTTP service that reads the widgets from the
+  # primary; a slider agent runs alongside and calls the hub directly. Bridges
+  # web_net (frontend) and db_net (database). It is the entry point of the relay
+  # chain: it runs its agent in --relay mode so db-postgres (which has no
+  # management-plane access) tunnels through it, giving
+  # db-postgres -> app-python -> hub3.
+  hub3-app:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "python:3.13-alpine" }
+    image: slider-agent-app
+    hostname: app-python
+    depends_on: [hub3]
+    entrypoint: ["/bin/sh", "/entrypoint-service.sh"]
+    environment: { ROLE: app, HUB_HOST: hub3, RELAY: "1", TAGS: "prod,app,relay" }
+    volumes:
+      - "./data/hub3:/data"
+      - "./entrypoint-service.sh:/entrypoint-service.sh:ro"
+    networks: [slider, web_net, db_net]
+    restart: unless-stopped
+
+  # db-postgres: the primary database -- real postgres, seeded, replication on.
+  # The app reads it over db_net. It has NO management-plane (slider) access, so
+  # it reaches the hub by tunnelling out through app-python's relay
+  # (http://app-python:8081). It also sits on replica_net and runs its own agent
+  # in --relay mode so the isolated replica can tunnel through it in turn, giving
+  # the chain  replica -> db-postgres -> app-python -> hub3.
+  hub3-db:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "postgres:17-alpine" }
+    image: slider-agent-db
+    hostname: db-postgres
+    depends_on: [hub3-app]
+    entrypoint: ["/bin/sh", "/entrypoint-service.sh"]
+    environment:
+      ROLE: db-primary
+      HUB_URL: "http://app-python:8081"
+      RELAY: "1"
+      TAGS: "prod,db,primary,relay"
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    volumes:
+      - "./data/hub3:/data"
+      - "./entrypoint-service.sh:/entrypoint-service.sh:ro"
+    networks: [db_net, replica_net]
+    restart: unless-stopped
+
+  # db-postgres-replica: a real streaming read replica, isolated on replica_net
+  # ALONE -- it shares a network with nothing but the primary, so no one else
+  # (not the app, not the hub) can reach it. It streams WAL from the primary over
+  # replica_net, and its slider agent has no path to hub3, so it tunnels out
+  # through the primary's relay (http://db-postgres:8081).
+  hub3-db-replica:
+    build:
+      context: ..
+      dockerfile: testenv/Dockerfile
+      target: client
+      args: { CLIENT_BASE: "postgres:17-alpine" }
+    image: slider-agent-db
+    hostname: db-postgres-replica
+    depends_on: [hub3-db]
+    entrypoint: ["/bin/sh", "/entrypoint-service.sh"]
+    environment:
+      ROLE: db-replica
+      HUB_URL: "http://db-postgres:8081"
+      TAGS: "prod,db,replica"
+      POSTGRES_PASSWORD: app
+    volumes:
+      - "./data/hub3:/data"
+      - "./entrypoint-service.sh:/entrypoint-service.sh:ro"
+    networks: [replica_net]
+    restart: unless-stopped
+
+networks:
+  slider:   { driver: bridge }   # management plane: agents <-> hubs
+  web_net:  { driver: bridge }   # frontend <-> app
+  db_net:   { driver: bridge }   # app <-> primary database
+  # internal: no gateway out, shared only by the primary and the replica, so the
+  # replica is reachable by nothing but the primary.
+  replica_net: { driver: bridge, internal: true }   # primary <-> replica only
+
+volumes:
+  certs:   # throwaway listener certs (hub2 server cert, mTLS CA + hub client cert), minted by listener-certgen

@@ -1,0 +1,5 @@
+# Keep the build context lean. Paths are relative to the context (repo root).
+.git
+.idea
+build
+testenv/data
