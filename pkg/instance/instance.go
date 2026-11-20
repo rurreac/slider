@@ -17,6 +17,8 @@ import (
 	"slider/pkg/slog"
 	"slider/pkg/types"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -729,6 +731,17 @@ func (si *Config) sendInitTermSize(payload []byte) {
 
 }
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (sw *syncWriter) Write(p []byte) (int, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	return sw.w.Write(p)
+}
+
 func (si *Config) ExecuteCommand(cmdBytes []byte, ic io.ReadWriter) error {
 	sshConn := si.GetSSHConn()
 	if sshConn == nil {
@@ -761,27 +774,35 @@ func (si *Config) ExecuteCommand(cmdBytes []byte, ic io.ReadWriter) error {
 		}
 	}()
 
-	// Signal channel to stop stdin reader when the connection errors/closes
+	outWriter := &syncWriter{w: ic}
+
+	// Signal channel to stop stdin reader once both stdout and stderr finish
 	done := make(chan struct{})
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	var outWG sync.WaitGroup
+	outWG.Add(2)
 
-	// Remote -> Local: copy from connection to stdout
+	// Remote -> Local: merge stdout and stderr concurrently into synchronized ic
 	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(ic, sliderClientChannel)
-		// Signal stdin reader to stop
-		close(done)
+		defer outWG.Done()
+		_, _ = io.Copy(outWriter, sliderClientChannel)
+	}()
+	go func() {
+		defer outWG.Done()
+		_, _ = io.Copy(outWriter, sliderClientChannel.Stderr())
 	}()
 
+	var inWG sync.WaitGroup
+	inWG.Add(1)
 	// Local -> Remote: cancellable stdin copy using select(2)
 	go func() {
-		defer wg.Done()
+		defer inWG.Done()
 		sio.CopyInteractiveCancellable(sliderClientChannel, ic, done)
 	}()
 
-	wg.Wait()
+	outWG.Wait()
+	close(done)
+	inWG.Wait()
 
 	return nil
 }
@@ -869,40 +890,69 @@ func (si *Config) interactiveChannelPipe(sessionClientChannel ssh.Channel, chann
 
 }
 
-// pipeChannelWithStatus pipes data between an SSH client-server channel and a slider channel on shell/exec requests,
-// forwarding the exit status request from slider to the SSH client so exit code is reported
+// channelPipeWithStatus pipes data (stdout, stderr, stdin) between an SSH client-server channel and a slider channel on shell/exec requests,
+// forwarding the exit status request from slider to the SSH client after draining output so exit code is reported cleanly
 func (si *Config) channelPipeWithStatus(sessionClientChannel ssh.Channel, sliderClientChannel ssh.Channel, shellRequests <-chan *ssh.Request) (int64, int64) {
-	var byteTrx int64
-	var byteRcv int64
+	var byteTrx atomic.Int64
+	var byteRcv atomic.Int64
 
-	// Start bidirectional copy in background
+	stdoutDone := make(chan struct{})
+	stderrDone := make(chan struct{})
+
+	// Start bidirectional copy in background (stdout, stderr, stdin)
 	go func() {
-		byteRcv, _ = io.Copy(sessionClientChannel, sliderClientChannel)
+		defer close(stdoutDone)
+		n, _ := io.Copy(sessionClientChannel, sliderClientChannel)
+		byteRcv.Add(n)
 	}()
 	go func() {
-		byteTrx, _ = io.Copy(sliderClientChannel, sessionClientChannel)
+		defer close(stderrDone)
+		n, _ := io.Copy(sessionClientChannel.Stderr(), sliderClientChannel.Stderr())
+		byteRcv.Add(n)
 	}()
+	go func() {
+		n, _ := io.Copy(sliderClientChannel, sessionClientChannel)
+		byteTrx.Store(n)
+		_ = sliderClientChannel.CloseWrite()
+	}()
+
+	waitOutput := func() {
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		for _, doneCh := range []<-chan struct{}{stdoutDone, stderrDone} {
+			select {
+			case <-doneCh:
+			case <-timer.C:
+				return
+			}
+		}
+	}
 
 	// Block on shellRequests which closes when the channel closes
-	// Process exit-status and return immediately
+	// Drain stdout and stderr before forwarding exit-status and closing
 	for req := range shellRequests {
 		switch req.Type {
-		case "exit-status":
+		case conf.SSHRequestExitStatus:
+			waitOutput()
 			if sessionClientChannel != nil {
+				_ = sessionClientChannel.CloseWrite()
 				_, _ = sessionClientChannel.SendRequest(req.Type, false, req.Payload)
+				_ = sessionClientChannel.Close()
 			}
-			// Close and return immediately
-			_ = sessionClientChannel.Close()
 			_ = sliderClientChannel.Close()
-			return byteTrx, byteRcv
+			return byteTrx.Load(), byteRcv.Load()
 		}
 		if req.WantReply {
 			_ = req.Reply(true, nil)
 		}
 	}
 
-	// Return on unexpected copy termination
-	return byteTrx, byteRcv
+	waitOutput()
+	if sessionClientChannel != nil {
+		_ = sessionClientChannel.Close()
+	}
+	_ = sliderClientChannel.Close()
+	return byteTrx.Load(), byteRcv.Load()
 }
 
 func (si *Config) interactiveConnPipe(conn net.Conn, channelType string, payload []byte, winChange chan []byte, envChange chan []byte) {

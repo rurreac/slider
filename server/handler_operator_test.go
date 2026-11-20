@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1101,5 +1104,262 @@ func TestInt_OperatorMetadataProjection(t *testing.T) {
 	gotHost := regList.Hosts[0]
 	if gotHost.Distro != "alpine" || gotHost.Shell != "ash" || !slices.Equal(gotHost.Tags, []string{"edge", "k8s"}) {
 		t.Fatalf("unexpected host projection: %+v", gotHost)
+	}
+}
+
+type opMemStream struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    bytes.Buffer
+	closed bool
+}
+
+func newOpMemStream() *opMemStream {
+	m := &opMemStream{}
+	m.cond = sync.NewCond(&m.mu)
+	return m
+}
+
+func (m *opMemStream) Read(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.buf.Len() == 0 && !m.closed {
+		m.cond.Wait()
+	}
+	if m.buf.Len() == 0 && m.closed {
+		return 0, io.EOF
+	}
+	return m.buf.Read(p)
+}
+
+func (m *opMemStream) Write(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := m.buf.Write(p)
+	m.cond.Broadcast()
+	return n, err
+}
+
+func (m *opMemStream) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	m.cond.Broadcast()
+	m.mu.Unlock()
+	return nil
+}
+
+type opMemConn struct {
+	r *opMemStream
+	w *opMemStream
+}
+
+func newOpBufferedConnPair() (net.Conn, net.Conn) {
+	aToB := newOpMemStream()
+	bToA := newOpMemStream()
+	return &opMemConn{r: bToA, w: aToB}, &opMemConn{r: aToB, w: bToA}
+}
+
+func (c *opMemConn) Read(p []byte) (int, error)         { return c.r.Read(p) }
+func (c *opMemConn) Write(p []byte) (int, error)        { return c.w.Write(p) }
+func (c *opMemConn) Close() error                       { _ = c.r.Close(); return c.w.Close() }
+func (c *opMemConn) LocalAddr() net.Addr                { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
+func (c *opMemConn) RemoteAddr() net.Addr               { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2} }
+func (c *opMemConn) SetDeadline(_ time.Time) error      { return nil }
+func (c *opMemConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (c *opMemConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+func newOperatorTestSSHPair(t *testing.T, signer ssh.Signer) (ssh.Conn, ssh.Conn, <-chan ssh.NewChannel) {
+	t.Helper()
+	serverConf := &ssh.ServerConfig{NoClientAuth: true}
+	serverConf.AddHostKey(signer)
+
+	serverRaw, clientRaw := newOpBufferedConnPair()
+	type srvRes struct {
+		conn  ssh.Conn
+		chans <-chan ssh.NewChannel
+		err   error
+	}
+	ready := make(chan srvRes, 1)
+	go func() {
+		sConn, sChans, sReqs, sErr := ssh.NewServerConn(serverRaw, serverConf)
+		if sErr != nil {
+			_ = serverRaw.Close()
+			ready <- srvRes{err: sErr}
+			return
+		}
+		go ssh.DiscardRequests(sReqs)
+		ready <- srvRes{conn: sConn, chans: sChans}
+	}()
+
+	clientConf := &ssh.ClientConfig{
+		User:            "test",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	cConn, cChans, cReqs, err := ssh.NewClientConn(clientRaw, "pipe", clientConf)
+	if err != nil {
+		_ = clientRaw.Close()
+		t.Fatalf("NewClientConn: %v", err)
+	}
+	go ssh.DiscardRequests(cReqs)
+	go func() {
+		for nc := range cChans {
+			_ = nc.Reject(ssh.Prohibited, "unexpected")
+		}
+	}()
+
+	srv := <-ready
+	if srv.err != nil {
+		_ = cConn.Close()
+		t.Fatalf("NewServerConn: %v", srv.err)
+	}
+	t.Cleanup(func() {
+		_ = cConn.Close()
+		_ = srv.conn.Close()
+	})
+	return cConn, srv.conn, srv.chans
+}
+
+func openOperatorAcceptedChannel(t *testing.T, clientConn ssh.Conn, serverChans <-chan ssh.NewChannel, chanType string) (ssh.Channel, <-chan *ssh.Request, ssh.Channel, <-chan *ssh.Request) {
+	t.Helper()
+	type srvAccepted struct {
+		ch   ssh.Channel
+		reqs <-chan *ssh.Request
+		err  error
+	}
+	accepted := make(chan srvAccepted, 1)
+	go func() {
+		nc := <-serverChans
+		ch, reqs, err := nc.Accept()
+		accepted <- srvAccepted{ch: ch, reqs: reqs, err: err}
+	}()
+	cCh, cReqs, err := clientConn.OpenChannel(chanType, nil)
+	if err != nil {
+		t.Fatalf("OpenChannel(%s): %v", chanType, err)
+	}
+	srv := <-accepted
+	if srv.err != nil {
+		_ = cCh.Close()
+		t.Fatalf("Accept(%s): %v", chanType, srv.err)
+	}
+	return cCh, cReqs, srv.ch, srv.reqs
+}
+
+// TestProxyChannel_ForwardsStderrAndExitStatus verifies the hub relay copies
+// stdout and stderr separately in both directions without mixing or window stall,
+// and delivers trailing exit-status after draining stderr.
+func TestProxyChannel_ForwardsStderrAndExitStatus(t *testing.T) {
+	kp, err := scrypt.NewServerKeyPair()
+	if err != nil {
+		t.Fatalf("NewServerKeyPair: %v", err)
+	}
+	signer, err := scrypt.SignerFromKey(kp.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignerFromKey: %v", err)
+	}
+
+	// Operator <-> Hub (a) and Hub (b) <-> Agent.
+	opClient, _, hubOpChans := newOperatorTestSSHPair(t, signer)
+	hubAgentClient, _, agentChans := newOperatorTestSSHPair(t, signer)
+
+	opChan, opReqs, hubOpChan, hubOpReqs := openOperatorAcceptedChannel(t, opClient, hubOpChans, "exec")
+	defer func() { _ = opChan.Close() }()
+
+	hubAgentChan, hubAgentReqs, agentChan, agentReqs := openOperatorAcceptedChannel(t, hubAgentClient, agentChans, "exec")
+	go ssh.DiscardRequests(agentReqs)
+
+	proxyDone := make(chan struct{})
+	go func() {
+		defer close(proxyDone)
+		proxyChannel(hubOpChan, hubOpReqs, hubAgentChan, hubAgentReqs)
+	}()
+
+	// Verify operator -> agent stderr direction works across the relay too.
+	const wantOpStderr = "op-stderr\n"
+	opErrRecv := make(chan error, 1)
+	go func() {
+		buf := make([]byte, len(wantOpStderr))
+		_, rErr := io.ReadFull(agentChan.Stderr(), buf)
+		if rErr != nil {
+			opErrRecv <- rErr
+			return
+		}
+		if string(buf) != wantOpStderr {
+			opErrRecv <- fmt.Errorf("agent got op stderr %q, want %q", string(buf), wantOpStderr)
+			return
+		}
+		opErrRecv <- nil
+	}()
+	if _, wErr := io.WriteString(opChan.Stderr(), wantOpStderr); wErr != nil {
+		t.Fatalf("write op stderr: %v", wErr)
+	}
+	if rErr := <-opErrRecv; rErr != nil {
+		t.Fatalf("operator->agent stderr failed: %v", rErr)
+	}
+
+	const wantStdout = "relay-stdout\n"
+	wantStderr := strings.Repeat("R", 2*1024*1024+256) + "\nrelay-stderr\n"
+
+	var gotOut, gotErr bytes.Buffer
+	var gotExit uint32
+	var gotExitReq bool
+	var opWG sync.WaitGroup
+	opWG.Add(3)
+	go func() {
+		defer opWG.Done()
+		_, _ = io.Copy(&gotOut, opChan)
+	}()
+	go func() {
+		defer opWG.Done()
+		_, _ = io.Copy(&gotErr, opChan.Stderr())
+	}()
+	go func() {
+		defer opWG.Done()
+		for r := range opReqs {
+			if r.Type == conf.SSHRequestExitStatus && len(r.Payload) >= 4 {
+				gotExit = binary.BigEndian.Uint32(r.Payload[:4])
+				gotExitReq = true
+			}
+			if r.WantReply {
+				_ = r.Reply(true, nil)
+			}
+		}
+	}()
+
+	var agentWG sync.WaitGroup
+	agentWG.Add(2)
+	go func() {
+		defer agentWG.Done()
+		_, _ = io.WriteString(agentChan, wantStdout)
+	}()
+	go func() {
+		defer agentWG.Done()
+		_, _ = io.WriteString(agentChan.Stderr(), wantStderr)
+	}()
+	agentWG.Wait()
+	_ = agentChan.CloseWrite()
+	exitPayload := make([]byte, 4)
+	binary.BigEndian.PutUint32(exitPayload, 5)
+	_, _ = agentChan.SendRequest(conf.SSHRequestExitStatus, false, exitPayload)
+	_ = agentChan.Close()
+
+	select {
+	case <-proxyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxyChannel timed out")
+	}
+	opWG.Wait()
+
+	if !gotExitReq || gotExit != 5 {
+		t.Fatalf("exit status = (%v, %d), want (true, 5)", gotExitReq, gotExit)
+	}
+	if gotOut.String() != wantStdout {
+		t.Fatalf("stdout = %q, want %q", gotOut.String(), wantStdout)
+	}
+	if gotErr.String() != wantStderr {
+		t.Fatalf("stderr length = %d, want %d", gotErr.Len(), len(wantStderr))
 	}
 }
