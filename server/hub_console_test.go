@@ -175,4 +175,19 @@ func TestInt_HubConsoleExec(t *testing.T) {
 	if !strings.Contains(out.String(), "hubexec") {
 		t.Fatalf("exec output missing marker, got: %q", out.String())
 	}
+
+	// Verify stderr is also captured through ExecuteCommand on a non-PTY target.
+	errCmd, mErr := json.Marshal(types.CustomCmd{Path: ".", Command: "echo hubout; echo huberr >&2"})
+	if mErr != nil {
+		t.Fatalf("marshal stderr cmd: %v", mErr)
+	}
+	errOut := &bytes.Buffer{}
+	errRW := &rwBuf{r: strings.NewReader(""), w: errOut}
+	inst2 := sess.NewExecInstance(nil)
+	if eErr := inst2.ExecuteCommand(errCmd, errRW); eErr != nil {
+		t.Fatalf("ExecuteCommand(stderr): %v", eErr)
+	}
+	if !strings.Contains(errOut.String(), "hubout") || !strings.Contains(errOut.String(), "huberr") {
+		t.Fatalf("exec output missing stdout or stderr marker, got: %q", errOut.String())
+	}
 }

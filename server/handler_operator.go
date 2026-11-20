@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -579,6 +580,29 @@ func (s *server) handleOperatorRelayChannel(nc ssh.NewChannel, remoteAddr string
 	proxyChannel(opChan, opReqs, agentChan, agentReqs)
 }
 
+// relayStream copies both stdout and stderr from src to dst, closing dst's
+// write side only after both streams finish so CloseWrite cannot race with or
+// preempt in-flight extended data writes.
+func relayStream(dst, src ssh.Channel) <-chan struct{} {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(dst, src)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(dst.Stderr(), src.Stderr())
+	}()
+	go func() {
+		wg.Wait()
+		_ = dst.CloseWrite()
+		close(done)
+	}()
+	return done
+}
+
 // proxyChannel relays data and channel requests between the operator's channel
 // a and the agent's channel b until one side closes, or data has ended both
 // ways. A side's close ends its request stream, so a close is relayed only
@@ -588,9 +612,11 @@ func (s *server) handleOperatorRelayChannel(nc ssh.NewChannel, remoteAddr string
 // direction such trailing requests travel; each drain is bounded so a peer
 // that never completes its close does not pin the relay.
 func proxyChannel(a ssh.Channel, aReqs <-chan *ssh.Request, b ssh.Channel, bReqs <-chan *ssh.Request) {
+	bToA := relayStream(a, b)
+	aToB := relayStream(b, a)
 	data := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(a, b); _ = a.CloseWrite(); data <- struct{}{} }()
-	go func() { _, _ = io.Copy(b, a); _ = b.CloseWrite(); data <- struct{}{} }()
+	go func() { <-bToA; data <- struct{}{} }()
+	go func() { <-aToB; data <- struct{}{} }()
 	aDone := make(chan struct{})
 	bDone := make(chan struct{})
 	go func() { forwardChannelRequests(aReqs, b); close(aDone) }()
@@ -607,6 +633,7 @@ func proxyChannel(a ssh.Channel, aReqs <-chan *ssh.Request, b ssh.Channel, bReqs
 	}
 	_ = b.Close()
 	drainRequests(bDone)
+	drainRequests(bToA)
 	_ = a.Close()
 	drainRequests(aDone)
 }

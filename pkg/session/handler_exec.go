@@ -106,14 +106,19 @@ func (s *BidirectionalSession) HandleExec(nc ssh.NewChannel) error {
 
 	var exitCode int
 	// Execute command:
+	ptyOn := s.localInterpreter != nil && s.localInterpreter.PtyOn
+	system := ""
+	if s.localInterpreter != nil {
+		system = s.localInterpreter.System
+	}
 	s.logger.DebugWith("Command request",
 		slog.F("session_id", s.sessionID),
 		slog.F("cmd", rcvCmd),
 		slog.F("exec_with_pty", execWithPty),
-		slog.F("pty_on", s.localInterpreter.PtyOn),
-		slog.F("system", s.localInterpreter.System))
+		slog.F("pty_on", ptyOn),
+		slog.F("system", system))
 
-	if execWithPty && s.localInterpreter.PtyOn {
+	if execWithPty && ptyOn {
 		exitCode, err = s.executeCommandWithPty(rcvCmd, sshChan, winChange, envVars, useAltShell)
 	} else {
 		// Drain window change channel if not using PTY
@@ -311,11 +316,13 @@ func (s *BidirectionalSession) executeCommandWithoutPty(
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(channel, errRC)
+		_, _ = io.Copy(channel.Stderr(), errRC)
 	}()
 
-	wErr := cmd.Wait()
+	// Drain stdout and stderr pipes completely before cmd.Wait() closes them.
 	wg.Wait()
+	wErr := cmd.Wait()
+	_ = channel.CloseWrite()
 	if wErr != nil {
 		s.logger.ErrorWith("Failed to wait for command or timed out",
 			slog.F("session_id", s.sessionID),

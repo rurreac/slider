@@ -1,9 +1,17 @@
 package instance
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/binary"
 	"io"
 	"net"
+	"slider/pkg/conf"
 	"slider/pkg/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,4 +249,312 @@ func (d *discardReadWriter) Write(p []byte) (n int, err error) {
 
 func (d *discardReadWriter) Read(_ []byte) (n int, err error) {
 	return 0, io.EOF
+}
+
+type memStream struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    bytes.Buffer
+	closed bool
+}
+
+func newMemStream() *memStream {
+	m := &memStream{}
+	m.cond = sync.NewCond(&m.mu)
+	return m
+}
+
+func (m *memStream) Read(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.buf.Len() == 0 && !m.closed {
+		m.cond.Wait()
+	}
+	if m.buf.Len() == 0 && m.closed {
+		return 0, io.EOF
+	}
+	return m.buf.Read(p)
+}
+
+func (m *memStream) Write(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := m.buf.Write(p)
+	m.cond.Broadcast()
+	return n, err
+}
+
+func (m *memStream) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	m.cond.Broadcast()
+	m.mu.Unlock()
+	return nil
+}
+
+type memConn struct {
+	r *memStream
+	w *memStream
+}
+
+func newBufferedConnPair() (net.Conn, net.Conn) {
+	aToB := newMemStream()
+	bToA := newMemStream()
+	return &memConn{r: bToA, w: aToB}, &memConn{r: aToB, w: bToA}
+}
+
+func (c *memConn) Read(p []byte) (int, error)         { return c.r.Read(p) }
+func (c *memConn) Write(p []byte) (int, error)        { return c.w.Write(p) }
+func (c *memConn) Close() error                       { _ = c.r.Close(); return c.w.Close() }
+func (c *memConn) LocalAddr() net.Addr                { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
+func (c *memConn) RemoteAddr() net.Addr               { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2} }
+func (c *memConn) SetDeadline(_ time.Time) error      { return nil }
+func (c *memConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (c *memConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+func newTestSSHConnPair(t *testing.T) (ssh.Conn, <-chan ssh.NewChannel, ssh.Conn, <-chan ssh.NewChannel) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatalf("NewSignerFromKey: %v", err)
+	}
+
+	serverConf := &ssh.ServerConfig{NoClientAuth: true}
+	serverConf.AddHostKey(signer)
+
+	serverRaw, clientRaw := newBufferedConnPair()
+	type serverRes struct {
+		conn  ssh.Conn
+		chans <-chan ssh.NewChannel
+		err   error
+	}
+	srvReady := make(chan serverRes, 1)
+	go func() {
+		sConn, sChans, sReqs, sErr := ssh.NewServerConn(serverRaw, serverConf)
+		if sErr != nil {
+			_ = serverRaw.Close()
+			srvReady <- serverRes{err: sErr}
+			return
+		}
+		go ssh.DiscardRequests(sReqs)
+		srvReady <- serverRes{conn: sConn, chans: sChans}
+	}()
+
+	clientConf := &ssh.ClientConfig{
+		User:            "test",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	cConn, cChans, cReqs, cErr := ssh.NewClientConn(clientRaw, "pipe", clientConf)
+	if cErr != nil {
+		_ = clientRaw.Close()
+		t.Fatalf("NewClientConn: %v", cErr)
+	}
+	go ssh.DiscardRequests(cReqs)
+
+	srv := <-srvReady
+	if srv.err != nil {
+		_ = cConn.Close()
+		t.Fatalf("NewServerConn: %v", srv.err)
+	}
+
+	t.Cleanup(func() {
+		_ = cConn.Close()
+		_ = srv.conn.Close()
+	})
+	return cConn, cChans, srv.conn, srv.chans
+}
+
+type rwBuffer struct {
+	r io.Reader
+	w io.Writer
+}
+
+func (rw *rwBuffer) Read(p []byte) (int, error)  { return rw.r.Read(p) }
+func (rw *rwBuffer) Write(p []byte) (int, error) { return rw.w.Write(p) }
+
+func openAcceptedChannel(t *testing.T, clientConn ssh.Conn, serverChans <-chan ssh.NewChannel, chanType string, extra []byte) (ssh.Channel, <-chan *ssh.Request, ssh.Channel, <-chan *ssh.Request) {
+	t.Helper()
+	type srvAccepted struct {
+		ch   ssh.Channel
+		reqs <-chan *ssh.Request
+		err  error
+	}
+	accepted := make(chan srvAccepted, 1)
+	go func() {
+		nc := <-serverChans
+		ch, reqs, err := nc.Accept()
+		accepted <- srvAccepted{ch: ch, reqs: reqs, err: err}
+	}()
+	cCh, cReqs, err := clientConn.OpenChannel(chanType, extra)
+	if err != nil {
+		t.Fatalf("OpenChannel(%s): %v", chanType, err)
+	}
+	srv := <-accepted
+	if srv.err != nil {
+		_ = cCh.Close()
+		t.Fatalf("Accept(%s): %v", chanType, srv.err)
+	}
+	return cCh, cReqs, srv.ch, srv.reqs
+}
+
+func TestChannelPipeWithStatus_ForwardsStderrAndExitStatus(t *testing.T) {
+	// Pair 1: external client <-> SSH endpoint (sessionClientChannel)
+	extClient, _, endpointSrv, endpointChans := newTestSSHConnPair(t)
+	// Pair 2: SSH endpoint (sliderClientChannel) <-> agent
+	sliderConn, _, _, agentChans := newTestSSHConnPair(t)
+
+	extChan, extReqs, sessionClientChannel, sessionReqs := openAcceptedChannel(t, extClient, endpointChans, conf.SSHChannelSession, nil)
+	defer func() { _ = extChan.Close() }()
+	go ssh.DiscardRequests(sessionReqs)
+
+	sliderClientChannel, sliderReqs, agentChan, agentReqs := openAcceptedChannel(t, sliderConn, agentChans, conf.SSHRequestExec, []byte{0, 0, 0, 3, 'c', 'm', 'd'})
+	go ssh.DiscardRequests(agentReqs)
+
+	si := New(&Config{Logger: slog.NewLogger("test-pipe"), SessionID: 1})
+	pipeDone := make(chan struct{})
+	var byteRcv int64
+	go func() {
+		defer close(pipeDone)
+		_, byteRcv = si.channelPipeWithStatus(sessionClientChannel, sliderClientChannel, sliderReqs)
+	}()
+
+	const wantStdout = "endpoint-stdout\n"
+	wantStderr := strings.Repeat("E", 2*1024*1024+128) + "\nendpoint-stderr\n"
+
+	// Read stdout, stderr, and exit-status concurrently on external client.
+	var gotOut, gotErr bytes.Buffer
+	var gotExit uint32
+	var gotExitReq bool
+	var clientWG sync.WaitGroup
+	clientWG.Add(3)
+	go func() {
+		defer clientWG.Done()
+		_, _ = io.Copy(&gotOut, extChan)
+	}()
+	go func() {
+		defer clientWG.Done()
+		_, _ = io.Copy(&gotErr, extChan.Stderr())
+	}()
+	go func() {
+		defer clientWG.Done()
+		for r := range extReqs {
+			if r.Type == conf.SSHRequestExitStatus && len(r.Payload) >= 4 {
+				gotExit = binary.BigEndian.Uint32(r.Payload[:4])
+				gotExitReq = true
+			}
+			if r.WantReply {
+				_ = r.Reply(true, nil)
+			}
+		}
+	}()
+
+	// Write stdout & >2MiB stderr concurrently on agent side, then CloseWrite + exit-status + Close.
+	var agentWG sync.WaitGroup
+	agentWG.Add(2)
+	go func() {
+		defer agentWG.Done()
+		_, _ = io.WriteString(agentChan, wantStdout)
+	}()
+	go func() {
+		defer agentWG.Done()
+		_, _ = io.WriteString(agentChan.Stderr(), wantStderr)
+	}()
+	agentWG.Wait()
+	_ = agentChan.CloseWrite()
+	exitPayload := make([]byte, 4)
+	binary.BigEndian.PutUint32(exitPayload, 9)
+	_, _ = agentChan.SendRequest(conf.SSHRequestExitStatus, false, exitPayload)
+	_ = agentChan.Close()
+
+	select {
+	case <-pipeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("channelPipeWithStatus timed out")
+	}
+
+	_ = endpointSrv.Close()
+	clientWG.Wait()
+
+	if !gotExitReq || gotExit != 9 {
+		t.Fatalf("exit status = (%v, %d), want (true, 9)", gotExitReq, gotExit)
+	}
+	if gotOut.String() != wantStdout {
+		t.Fatalf("stdout = %q, want %q", gotOut.String(), wantStdout)
+	}
+	if gotErr.String() != wantStderr {
+		t.Fatalf("stderr length = %d, want %d", gotErr.Len(), len(wantStderr))
+	}
+	wantTotal := int64(len(wantStdout) + len(wantStderr))
+	if byteRcv != wantTotal {
+		t.Fatalf("byteRcv = %d, want %d", byteRcv, wantTotal)
+	}
+}
+
+func TestExecuteCommand_MergesStdoutAndStderr(t *testing.T) {
+	cConn, _, _, srvChans := newTestSSHConnPair(t)
+
+	si := New(&Config{Logger: slog.NewLogger("test-exec"), SessionID: 2})
+	si.SetSSHConn(cConn)
+
+	// Drain incoming exec channel on server side, sending both stdout and stderr.
+	go func() {
+		nc := <-srvChans
+		ch, reqs, aErr := nc.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = ch.Close() }()
+
+		for r := range reqs {
+			var isCloser bool
+			if r.Type == conf.SSHRequestEnv {
+				var kv struct{ Key, Value string }
+				_ = ssh.Unmarshal(r.Payload, &kv)
+				isCloser = kv.Key == conf.SliderCloserEnvVar && kv.Value == "true"
+			}
+			if r.WantReply {
+				_ = r.Reply(true, nil)
+			}
+			if isCloser {
+				break
+			}
+		}
+		go ssh.DiscardRequests(reqs)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = io.WriteString(ch, "exec-stdout-line\n")
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = io.WriteString(ch.Stderr(), "exec-stderr-line\n")
+		}()
+		wg.Wait()
+		_ = ch.CloseWrite()
+	}()
+
+	var out bytes.Buffer
+	rw := &rwBuffer{r: strings.NewReader(""), w: &out}
+	if err := si.ExecuteCommand([]byte("test"), rw); err != nil {
+		t.Fatalf("ExecuteCommand: %v", err)
+	}
+
+	got := out.String()
+	if !strings.Contains(got, "exec-stdout-line\n") {
+		t.Fatalf("output missing stdout: %q", got)
+	}
+	if !strings.Contains(got, "exec-stderr-line\n") {
+		t.Fatalf("output missing stderr: %q", got)
+	}
 }
