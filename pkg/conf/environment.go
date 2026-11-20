@@ -20,4 +20,6 @@ const (
 	SliderExecPtyEnvVar = "S_EXEC_PTY"
 	// Close environment variables if "true"
 	SliderCloserEnvVar = "S_ENV_CLOSER"
+	// Initial working directory for shell channels
+	SliderCwdEnvVar = "S_CWD"
 )
