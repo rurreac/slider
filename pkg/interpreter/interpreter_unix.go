@@ -107,7 +107,7 @@ func findAdvUnixShell(envShell string, ptyOn bool, fallback string) string {
 	}
 	if envShell != "" {
 		base := filepath.Base(envShell)
-		if (base == "zsh" || base == "bash" || base == "fish") {
+		if base == "zsh" || base == "bash" || base == "fish" {
 			if _, err := os.Stat(envShell); err == nil {
 				return envShell
 			}
@@ -116,6 +116,11 @@ func findAdvUnixShell(envShell string, ptyOn bool, fallback string) string {
 	for _, sh := range advUnixShells {
 		if _, err := os.Stat(sh); err == nil {
 			return sh
+		}
+	}
+	for _, name := range []string{"zsh", "bash", "fish"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
 		}
 	}
 	return fallback
@@ -179,7 +184,11 @@ func NewInterpreter() (*Interpreter, error) {
 	i.AltShellExecArgs = cmdArgs
 
 	i.AdvShell = findAdvUnixShell(os.Getenv("SHELL"), i.PtyOn, i.Shell)
-	i.AdvShellArgs = []string{"-i"}
+	if i.PtyOn {
+		i.AdvShellArgs = []string{"-i"}
+	} else {
+		i.AdvShellArgs = []string{}
+	}
 
 	if i.Shell == "" {
 		return nil, fmt.Errorf("can not find a suitable shell on system %s", i.System)
