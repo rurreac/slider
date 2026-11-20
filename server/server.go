@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"slider/pkg/conf"
 	"slider/pkg/instance/socks"
 	"slider/pkg/interpreter"
 	"slider/pkg/sconn"
@@ -59,8 +61,9 @@ type server struct {
 	headless              bool                // Hub mode: operator admin endpoint enabled
 	operatorConns         map[string]*hubConn // Attached hubs (operator side)
 	operatorConnsMutex    sync.Mutex
-	inboundOperators      map[ssh.Conn]func() // Connected operators (hub side)
+	inboundOperators      map[ssh.Conn]*inboundOperator // Connected operators (hub side)
 	inboundOperatorsMutex sync.Mutex
+	announcedSessions     map[int64]bool                              // Agent sessions whose session_added event has fired
 	relayPool             map[remoteRef]*session.BidirectionalSession // Materialized relay-backed sessions
 	relayPoolMutex        sync.Mutex
 	hubSelfSess           *session.BidirectionalSession // Agent-role session serving the hub host to operators
@@ -176,13 +179,61 @@ func (s *server) NewSSHServer(biSession *session.BidirectionalSession) {
 	// Session handles all SSH protocol channels (shell, exec, sftp, relay, etc.)
 	go biSession.HandleIncomingChannels(newChan)
 
-	// Use centralized request handling
-	// Session handles common protocol requests (keep-alive, tcpip-forward)
-	// Application-specific requests (slider-*, client-info, etc.) are delegated to injected handler
-	go biSession.HandleIncomingRequests(reqChan)
+	// Use centralized request handling. Intercept client-info so operators are
+	// notified right after peer metadata is populated, and wait for the request
+	// loop to drain before returning so dropWebSocketSession cannot overtake it.
+	sessionReqs := make(chan *ssh.Request)
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		defer close(sessionReqs)
+		for req := range reqChan {
+			if req.Type == conf.SSHRequestClientInfo {
+				s.handleSessionClientInfo(biSession, req)
+				continue
+			}
+			sessionReqs <- req
+		}
+	}()
+	go biSession.HandleIncomingRequests(sessionReqs)
 
 	// Block until connection closes
 	_ = sshServerConn.Wait()
+	<-reqDone
+}
+
+// handleSessionClientInfo applies peer info from client-info, broadcasts
+// session_added once populated, and replies with server identification.
+func (s *server) handleSessionClientInfo(biSession *session.BidirectionalSession, req *ssh.Request) {
+	ci := &interpreter.Info{}
+	if jErr := json.Unmarshal(req.Payload, ci); jErr != nil {
+		s.DErrorWith("Failed to parse Client Info",
+			slog.F("session_id", biSession.GetID()),
+			slog.F("err", jErr))
+		_ = biSession.ReplyConnRequest(req, true, nil)
+		return
+	}
+
+	biSession.SetPeerInfo(ci.BaseInfo)
+	s.notifySessionAdded(biSession)
+
+	localInterp := biSession.GetLocalInterpreter()
+	if biSession.GetRole().IsOperator() && localInterp != nil {
+		replyInfo := &interpreter.Info{
+			BaseInfo: localInterp.BaseInfo,
+		}
+		interpreterPayload, jErr := json.Marshal(replyInfo)
+		if jErr != nil {
+			s.DErrorWith("Error marshaling Server Info",
+				slog.F("session_id", biSession.GetID()),
+				slog.F("err", jErr))
+			_ = biSession.ReplyConnRequest(req, true, nil)
+		} else {
+			_ = biSession.ReplyConnRequest(req, true, interpreterPayload)
+		}
+		return
+	}
+	_ = biSession.ReplyConnRequest(req, true, nil)
 }
 
 func (s *server) clientVerification(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -245,6 +296,27 @@ func (s *server) GetAllSessions() []*session.BidirectionalSession {
 	return sessions
 }
 
+// registerSession adds a session to server tracking.
+func (s *server) registerSession(biSession *session.BidirectionalSession) {
+	if biSession == nil {
+		return
+	}
+	s.sessionTrackMutex.Lock()
+	if s.sessionTrack == nil {
+		s.sessionTrack = &sessionTrack{
+			Sessions: make(map[int64]*session.BidirectionalSession),
+		}
+	}
+	s.sessionTrack.Sessions[biSession.GetID()] = biSession
+	s.sessionTrack.SessionCount = biSession.GetID()
+	s.sessionTrack.SessionActive++
+	s.sessionTrackMutex.Unlock()
+}
+
+func hasPeerInfo(info interpreter.BaseInfo) bool {
+	return info.Hostname != "" || info.User != "" || info.System != ""
+}
+
 // dropWebSocketSession removes a session from tracking
 func (s *server) dropWebSocketSession(sess *session.BidirectionalSession) {
 	if sess == nil {
@@ -257,10 +329,25 @@ func (s *server) dropWebSocketSession(sess *session.BidirectionalSession) {
 	}
 
 	s.sessionTrackMutex.Lock()
-	defer s.sessionTrackMutex.Unlock()
-
+	if s.sessionTrack == nil {
+		s.sessionTrackMutex.Unlock()
+		return
+	}
+	_, exists := s.sessionTrack.Sessions[id]
+	if !exists {
+		s.sessionTrackMutex.Unlock()
+		return
+	}
 	delete(s.sessionTrack.Sessions, id)
 	s.sessionTrack.SessionActive--
+	wasAnnounced := s.announcedSessions[id]
+	delete(s.announcedSessions, id)
+	count := s.countOperatorSessionsLocked()
+	s.sessionTrackMutex.Unlock()
+
+	if !sess.GetPeerRole().IsOperator() && (wasAnnounced || hasPeerInfo(sess.GetPeerInfo())) {
+		s.notifySessionRemoved(id, count)
+	}
 }
 
 // GetKeepalive returns the keepalive duration in seconds

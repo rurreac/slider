@@ -27,6 +27,20 @@ type OperatorSessionCount struct {
 	Count int `json:"count"`
 }
 
+const (
+	OperatorEventSessionAdded   = "session_added"
+	OperatorEventSessionRemoved = "session_removed"
+)
+
+// OperatorEvent is a hub-to-operator push notification emitted when the hub's
+// agent session list changes.
+type OperatorEvent struct {
+	Kind      string               `json:"kind"`
+	Session   *OperatorSessionInfo `json:"session,omitempty"`
+	SessionID int64                `json:"session_id,omitempty"`
+	Count     int                  `json:"count"`
+}
+
 // OperatorRelayRequest is the ExtraData payload of an operator-relay channel: it
 // names the target session and the real channel to open on that agent, so the
 // hub can forward the channel verbatim.

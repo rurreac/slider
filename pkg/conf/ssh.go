@@ -46,6 +46,8 @@ const (
 	// Operator control-plane global requests (operator -> hub)
 	SSHRequestOperatorSessionList  = "operator-session-list"  // payloads: json(types.OperatorSessionList)
 	SSHRequestOperatorSessionCount = "operator-session-count" // payload: json(types.OperatorSessionCount)
+	// Operator control-plane global push events (hub -> operator)
+	SSHRequestOperatorEvent = "operator-event" // payload: json(types.OperatorEvent)
 	// SSHRequestOperatorRelayRequest wraps a connection-level request bound for a target agent (e.g. reverse-forward setup).
 	SSHRequestOperatorRelayRequest = "operator-relay-request" // Payload: json(types.OperatorRelayRequestMsg)
 	// Operator certificate-jar management global requests (operator -> hub).
