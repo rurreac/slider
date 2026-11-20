@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -177,30 +178,38 @@ func (s *server) replyJSON(req *ssh.Request, v any, remoteAddr string) {
 	}
 }
 
+// projectOperatorSessionInfo builds a read-only OperatorSessionInfo summary
+// for an agent session. It returns false if the session is nil or an operator link.
+func projectOperatorSessionInfo(sess *session.BidirectionalSession) (types.OperatorSessionInfo, bool) {
+	if sess == nil || sess.GetPeerRole().IsOperator() {
+		return types.OperatorSessionInfo{}, false
+	}
+	info := sess.GetPeerInfo()
+	item := types.OperatorSessionInfo{
+		ID:       sess.GetID(),
+		Role:     sess.GetPeerRole().String(),
+		Hostname: info.Hostname,
+		User:     info.User,
+		System:   info.System,
+		Arch:     info.Arch,
+		Active:   sess.IsActive(),
+		PtyOn:    sess.IsPtyOn(),
+	}
+	if addr := sess.GetRemoteAddr(); addr != nil {
+		item.RemoteAddr = addr.String()
+	}
+	return item, true
+}
+
 // buildOperatorSessionList returns a read-only snapshot of the hub's
 // agent sessions, sorted by ID.
 func (s *server) buildOperatorSessionList() []types.OperatorSessionInfo {
 	sessions := s.GetAllSessions()
 	list := make([]types.OperatorSessionInfo, 0, len(sessions))
 	for _, sess := range sessions {
-		if sess.GetPeerRole().IsOperator() {
-			continue // never expose operator links (defensive; they aren't tracked)
+		if item, ok := projectOperatorSessionInfo(sess); ok {
+			list = append(list, item)
 		}
-		info := sess.GetPeerInfo()
-		item := types.OperatorSessionInfo{
-			ID:       sess.GetID(),
-			Role:     sess.GetPeerRole().String(),
-			Hostname: info.Hostname,
-			User:     info.User,
-			System:   info.System,
-			Arch:     info.Arch,
-			Active:   sess.IsActive(),
-			PtyOn:    sess.IsPtyOn(),
-		}
-		if addr := sess.GetRemoteAddr(); addr != nil {
-			item.RemoteAddr = addr.String()
-		}
-		list = append(list, item)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	return list
@@ -629,19 +638,57 @@ func forwardChannelRequests(in <-chan *ssh.Request, out ssh.Channel) {
 	}
 }
 
-func (s *server) registerInboundOperator(conn ssh.Conn, closeFn func()) {
-	s.inboundOperatorsMutex.Lock()
-	defer s.inboundOperatorsMutex.Unlock()
-	if s.inboundOperators == nil {
-		s.inboundOperators = make(map[ssh.Conn]func())
+const operatorEventQueueSize = 256
+
+type inboundOperator struct {
+	closeFn   func()
+	events    chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newInboundOperator(closeFn func()) *inboundOperator {
+	return &inboundOperator{
+		closeFn: closeFn,
+		events:  make(chan []byte, operatorEventQueueSize),
+		done:    make(chan struct{}),
 	}
-	s.inboundOperators[conn] = closeFn
+}
+
+func (op *inboundOperator) stop() {
+	op.closeOnce.Do(func() {
+		close(op.done)
+	})
+}
+
+func (s *server) registerInboundOperator(conn ssh.Conn, closeFn func()) {
+	if conn == nil {
+		return
+	}
+	op := newInboundOperator(closeFn)
+
+	s.inboundOperatorsMutex.Lock()
+	if s.inboundOperators == nil {
+		s.inboundOperators = make(map[ssh.Conn]*inboundOperator)
+	}
+	if prev, ok := s.inboundOperators[conn]; ok && prev != nil {
+		prev.stop()
+	}
+	s.inboundOperators[conn] = op
+	s.inboundOperatorsMutex.Unlock()
+
+	go s.runOperatorEventPump(conn, op)
 }
 
 func (s *server) unregisterInboundOperator(conn ssh.Conn) {
 	s.inboundOperatorsMutex.Lock()
+	op := s.inboundOperators[conn]
 	delete(s.inboundOperators, conn)
 	s.inboundOperatorsMutex.Unlock()
+
+	if op != nil {
+		op.stop()
+	}
 
 	// Drop any reverse forwards this operator owned.
 	s.dropReverseForwardsForConn(conn)
@@ -649,14 +696,143 @@ func (s *server) unregisterInboundOperator(conn ssh.Conn) {
 
 func (s *server) closeInboundOperators() {
 	s.inboundOperatorsMutex.Lock()
-	defer s.inboundOperatorsMutex.Unlock()
-	for conn, closeFn := range s.inboundOperators {
-		if closeFn != nil {
-			closeFn()
-		}
-		_ = conn.Close()
+	ops := make(map[ssh.Conn]*inboundOperator, len(s.inboundOperators))
+	for conn, op := range s.inboundOperators {
+		ops[conn] = op
 	}
-	s.inboundOperators = make(map[ssh.Conn]func())
+	s.inboundOperators = make(map[ssh.Conn]*inboundOperator)
+	s.inboundOperatorsMutex.Unlock()
+
+	for conn, op := range ops {
+		if op != nil {
+			op.stop()
+			if op.closeFn != nil {
+				op.closeFn()
+			}
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+}
+
+func (s *server) runOperatorEventPump(conn ssh.Conn, op *inboundOperator) {
+	for {
+		select {
+		case <-op.done:
+			return
+		case payload := <-op.events:
+			if _, _, err := conn.SendRequest(conf.SSHRequestOperatorEvent, false, payload); err != nil {
+				if s.Logger != nil {
+					s.DebugWith("Operator event send failed", slog.F("err", err))
+				}
+				return
+			}
+		}
+	}
+}
+
+// broadcastOperatorEvent snapshots registered inbound operators under lock and
+// dispatches the event over each connection without holding locks across I/O.
+func (s *server) broadcastOperatorEvent(ev types.OperatorEvent) {
+	s.inboundOperatorsMutex.Lock()
+	if len(s.inboundOperators) == 0 {
+		s.inboundOperatorsMutex.Unlock()
+		return
+	}
+	ops := make([]*inboundOperator, 0, len(s.inboundOperators))
+	for _, op := range s.inboundOperators {
+		if op != nil {
+			ops = append(ops, op)
+		}
+	}
+	s.inboundOperatorsMutex.Unlock()
+
+	if len(ops) == 0 {
+		return
+	}
+
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		if s.Logger != nil {
+			s.ErrorWith("Failed to marshal operator event",
+				slog.F("kind", ev.Kind), slog.F("err", err))
+		}
+		return
+	}
+
+	for _, op := range ops {
+		select {
+		case <-op.done:
+		case op.events <- payload:
+		default:
+			if s.Logger != nil {
+				s.DebugWith("Dropping operator event for slow operator",
+					slog.F("kind", ev.Kind))
+			}
+		}
+	}
+}
+
+// countOperatorSessionsLocked counts active non-operator sessions while
+// s.sessionTrackMutex is held.
+func (s *server) countOperatorSessionsLocked() int {
+	if s.sessionTrack == nil {
+		return 0
+	}
+	count := 0
+	for _, sess := range s.sessionTrack.Sessions {
+		if sess != nil && !sess.GetPeerRole().IsOperator() {
+			count++
+		}
+	}
+	return count
+}
+
+// notifySessionAdded emits a session_added operator event once peer info is
+// populated for a tracked agent session.
+func (s *server) notifySessionAdded(biSession *session.BidirectionalSession) {
+	item, ok := projectOperatorSessionInfo(biSession)
+	if !ok {
+		return
+	}
+
+	s.sessionTrackMutex.Lock()
+	if s.sessionTrack == nil {
+		s.sessionTrackMutex.Unlock()
+		return
+	}
+	id := biSession.GetID()
+	if _, tracked := s.sessionTrack.Sessions[id]; !tracked {
+		s.sessionTrackMutex.Unlock()
+		return
+	}
+	if s.announcedSessions == nil {
+		s.announcedSessions = make(map[int64]bool)
+	}
+	if s.announcedSessions[id] {
+		s.sessionTrackMutex.Unlock()
+		return
+	}
+	s.announcedSessions[id] = true
+	count := s.countOperatorSessionsLocked()
+	s.sessionTrackMutex.Unlock()
+
+	s.broadcastOperatorEvent(types.OperatorEvent{
+		Kind:    types.OperatorEventSessionAdded,
+		Session: &item,
+		Count:   count,
+	})
+}
+
+// notifySessionRemoved emits a session_removed operator event after an agent
+// session is removed from tracking.
+func (s *server) notifySessionRemoved(id int64, count int) {
+	s.broadcastOperatorEvent(types.OperatorEvent{
+		Kind:      types.OperatorEventSessionRemoved,
+		SessionID: id,
+		Count:     count,
+	})
 }
 
 // hubBaseInfo returns the hub's own host identity for an operator host-info

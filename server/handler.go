@@ -131,11 +131,7 @@ func (s *server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	biSession.SetPeerRole(session.AgentConnector)
 
 	// Add to server's session track
-	s.sessionTrackMutex.Lock()
-	s.sessionTrack.Sessions[biSession.GetID()] = biSession
-	s.sessionTrack.SessionCount = biSession.GetID()
-	s.sessionTrack.SessionActive++
-	s.sessionTrackMutex.Unlock()
+	s.registerSession(biSession)
 
 	defer s.dropWebSocketSession(biSession)
 
@@ -263,11 +259,7 @@ func (s *server) newConnector(targetUrl *url.URL, notifier chan error, certID in
 	}
 
 	// Add to server's session track
-	s.sessionTrackMutex.Lock()
-	s.sessionTrack.Sessions[biSession.GetID()] = biSession
-	s.sessionTrack.SessionCount = biSession.GetID()
-	s.sessionTrack.SessionActive++
-	s.sessionTrackMutex.Unlock()
+	s.registerSession(biSession)
 
 	defer s.dropWebSocketSession(biSession)
 

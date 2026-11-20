@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +51,7 @@ func newHeadlessHub(t *testing.T) *server {
 		fingerprint:          fp,
 		CertificateAuthority: kp.CertificateAuthority,
 		sessionTrack:         &sessionTrack{Sessions: make(map[int64]*session.BidirectionalSession)},
+		keepalive:            conf.MinKeepAlive,
 		headless:             true,
 		customProto:          "test-proto",
 		statusCode:           http.StatusOK,
@@ -263,5 +266,599 @@ func TestInt_OperatorConnectRoundTrip(t *testing.T) {
 	// Unknown handle is rejected locally, before any request is sent.
 	if _, ok := op.getHub("nope"); ok {
 		t.Fatal("getHub should not find an unattached handle")
+	}
+}
+
+type bufferedNetConn struct {
+	net.Conn
+	writeCh chan []byte
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newBufferedPipe() (net.Conn, net.Conn) {
+	a, b := net.Pipe()
+	return wrapBufferedConn(a), wrapBufferedConn(b)
+}
+
+func wrapBufferedConn(inner net.Conn) net.Conn {
+	c := &bufferedNetConn{
+		Conn:    inner,
+		writeCh: make(chan []byte, 256),
+		closed:  make(chan struct{}),
+	}
+	go func() {
+		for {
+			select {
+			case <-c.closed:
+				return
+			case data := <-c.writeCh:
+				if _, err := c.Conn.Write(data); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return c
+}
+
+func (c *bufferedNetConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	cp := make([]byte, len(p))
+	copy(cp, p)
+	select {
+	case c.writeCh <- cp:
+		return len(p), nil
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (c *bufferedNetConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+type pipeListener struct {
+	acceptCh chan net.Conn
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		acceptCh: make(chan net.Conn),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.acceptCh:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	serverConn, clientConn := newBufferedPipe()
+	select {
+	case l.acceptCh <- serverConn:
+		return clientConn, nil
+	case <-l.closed:
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func serveHubOverPipe(t *testing.T, hub *server) *pipeListener {
+	t.Helper()
+	pl := newPipeListener()
+	httpSrv := &http.Server{Handler: hub.buildRouter()}
+	go func() { _ = httpSrv.Serve(pl) }()
+	t.Cleanup(func() {
+		hub.Close()
+		_ = httpSrv.Close()
+		_ = pl.Close()
+	})
+	return pl
+}
+
+func dialOperatorOverPipe(t *testing.T, hub *server, pl *pipeListener) (ssh.Conn, <-chan *ssh.Request) {
+	t.Helper()
+	dialer := *listener.DefaultWebSocketDialer
+	dialer.NetDialContext = pl.dialContext
+	wsURL := "ws://hub.local" + listener.OperatorWsPath
+	wsConn, _, dErr := dialer.Dial(wsURL, nil)
+	if dErr != nil {
+		t.Fatalf("operator pipe dial: %v", dErr)
+	}
+	netConn := sconn.WsConnToNetConn(wsConn)
+	clientConf := &ssh.ClientConfig{
+		User: "operator",
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(hub.serverKey)},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got, gErr := scrypt.GenerateFingerprint(key)
+			if gErr != nil {
+				return gErr
+			}
+			if got != hub.fingerprint {
+				return fmt.Errorf("hub fingerprint mismatch")
+			}
+			return nil
+		},
+		Timeout: 5 * time.Second,
+	}
+	sshConn, chans, reqs, cErr := ssh.NewClientConn(netConn, wsURL, clientConf)
+	if cErr != nil {
+		_ = wsConn.Close()
+		t.Fatalf("operator SSH handshake: %v", cErr)
+	}
+	go func() {
+		for nc := range chans {
+			_ = nc.Reject(ssh.Prohibited, "operator opens no channels here")
+		}
+	}()
+	return sshConn, reqs
+}
+
+func dialAgentOverPipe(t *testing.T, hub *server, pl *pipeListener, signer ssh.Signer) (ssh.Conn, error) {
+	t.Helper()
+	dialer := *listener.DefaultWebSocketDialer
+	dialer.NetDialContext = pl.dialContext
+	wsURL := "ws://hub.local/"
+	headers := http.Header{
+		"Sec-WebSocket-Protocol":  {hub.customProto},
+		"Sec-WebSocket-Operation": {conf.OperationAgent},
+	}
+	wsConn, _, dErr := dialer.Dial(wsURL, headers)
+	if dErr != nil {
+		return nil, dErr
+	}
+	netConn := sconn.WsConnToNetConn(wsConn)
+	var auth []ssh.AuthMethod
+	if signer != nil {
+		auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+	}
+	clientConf := &ssh.ClientConfig{
+		User:            "agent",
+		Auth:            auth,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	sshConn, chans, reqs, cErr := ssh.NewClientConn(netConn, wsURL, clientConf)
+	if cErr != nil {
+		_ = wsConn.Close()
+		return nil, cErr
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for nc := range chans {
+			_ = nc.Reject(ssh.Prohibited, "no channels")
+		}
+	}()
+	return sshConn, nil
+}
+
+func sendAgentClientInfo(t *testing.T, agentConn ssh.Conn, info interpreter.BaseInfo) {
+	t.Helper()
+	payload, err := json.Marshal(&interpreter.Info{BaseInfo: info})
+	if err != nil {
+		t.Fatalf("marshal client-info: %v", err)
+	}
+	ok, _, err := agentConn.SendRequest(conf.SSHRequestClientInfo, true, payload)
+	if err != nil || !ok {
+		t.Fatalf("client-info request failed: ok=%v err=%v", ok, err)
+	}
+}
+
+func readNextOperatorEvent(t *testing.T, reqs <-chan *ssh.Request) types.OperatorEvent {
+	t.Helper()
+	select {
+	case req, ok := <-reqs:
+		if !ok {
+			t.Fatal("operator reqChan closed unexpectedly")
+		}
+		if req.Type != conf.SSHRequestOperatorEvent {
+			t.Fatalf("expected request type %q, got %q", conf.SSHRequestOperatorEvent, req.Type)
+		}
+		if req.WantReply {
+			t.Fatal("operator-event should not want reply")
+		}
+		var ev types.OperatorEvent
+		if err := json.Unmarshal(req.Payload, &ev); err != nil {
+			t.Fatalf("unmarshal OperatorEvent: %v", err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(req.Payload, &raw); err != nil {
+			t.Fatalf("unmarshal raw OperatorEvent: %v", err)
+		}
+		if _, hasCount := raw["count"]; !hasCount {
+			t.Fatalf("expected count field in JSON payload: %s", string(req.Payload))
+		}
+		switch ev.Kind {
+		case types.OperatorEventSessionAdded:
+			if _, hasSessID := raw["session_id"]; hasSessID {
+				t.Fatalf("did not expect session_id on session_added payload: %s", string(req.Payload))
+			}
+		case types.OperatorEventSessionRemoved:
+			if _, hasSess := raw["session"]; hasSess {
+				t.Fatalf("did not expect session on session_removed payload: %s", string(req.Payload))
+			}
+		}
+		return ev
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for operator-event")
+		return types.OperatorEvent{}
+	}
+}
+
+func assertNoOperatorEvent(t *testing.T, reqs <-chan *ssh.Request, wait time.Duration) {
+	t.Helper()
+	select {
+	case req, ok := <-reqs:
+		if ok {
+			t.Fatalf("expected no operator event, got %q (%s)", req.Type, string(req.Payload))
+		}
+	case <-time.After(wait):
+	}
+}
+
+// TestOperatorPushEvents_SessionAddedAndRemoved verifies an attached operator
+// receives session_added (with complete OperatorSessionInfo) and session_removed
+// over its incoming reqChan when an agent connects and disconnects.
+func TestOperatorPushEvents_SessionAddedAndRemoved(t *testing.T) {
+	hub := newHeadlessHub(t)
+	pl := serveHubOverPipe(t, hub)
+
+	opConn, opReqs := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = opConn.Close() }()
+
+	agentConn, err := dialAgentOverPipe(t, hub, pl, nil)
+	if err != nil {
+		t.Fatalf("agent dial: %v", err)
+	}
+
+	wantInfo := interpreter.BaseInfo{
+		Hostname: "edge-box",
+		User:     "alice",
+		System:   "linux",
+		Arch:     "amd64",
+		PtyOn:    true,
+	}
+	sendAgentClientInfo(t, agentConn, wantInfo)
+
+	added := readNextOperatorEvent(t, opReqs)
+	if added.Kind != types.OperatorEventSessionAdded {
+		t.Fatalf("expected %q event, got %q", types.OperatorEventSessionAdded, added.Kind)
+	}
+	if added.Count != 1 {
+		t.Fatalf("expected count 1 on session_added, got %d", added.Count)
+	}
+	if added.Session == nil {
+		t.Fatal("expected non-nil Session on session_added")
+	}
+	if added.Session.Hostname != wantInfo.Hostname ||
+		added.Session.User != wantInfo.User ||
+		added.Session.System != wantInfo.System ||
+		added.Session.Arch != wantInfo.Arch ||
+		added.Session.PtyOn != wantInfo.PtyOn ||
+		added.Session.Role != session.AgentConnector.String() ||
+		!added.Session.Active ||
+		added.Session.RemoteAddr == "" {
+		t.Fatalf("incomplete OperatorSessionInfo in session_added: %+v", *added.Session)
+	}
+
+	// Verify session-list agrees with the pushed projection.
+	ok, reply, err := opConn.SendRequest(conf.SSHRequestOperatorSessionList, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("session-list failed: ok=%v err=%v", ok, err)
+	}
+	var list types.OperatorSessionList
+	if err := json.Unmarshal(reply, &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list.Sessions) != 1 || list.Sessions[0] != *added.Session {
+		t.Fatalf("session-list mismatch: list=%+v pushed=%+v", list.Sessions, *added.Session)
+	}
+
+	// Disconnect agent and verify session_removed arrives with Count=0.
+	_ = agentConn.Close()
+
+	removed := readNextOperatorEvent(t, opReqs)
+	if removed.Kind != types.OperatorEventSessionRemoved {
+		t.Fatalf("expected %q event, got %q", types.OperatorEventSessionRemoved, removed.Kind)
+	}
+	if removed.Session != nil {
+		t.Fatalf("expected nil Session on session_removed, got %+v", removed.Session)
+	}
+	if removed.SessionID != added.Session.ID {
+		t.Fatalf("expected SessionID %d, got %d", added.Session.ID, removed.SessionID)
+	}
+	if removed.Count != 0 {
+		t.Fatalf("expected count 0 on session_removed, got %d", removed.Count)
+	}
+}
+
+// TestOperatorPushEvents_AuthAndIncompleteHandshake verifies rejected auth and
+// pre-client-info disconnects do not emit spurious events, while an authorized
+// agent emits complete session_added and session_removed events.
+func TestOperatorPushEvents_AuthAndIncompleteHandshake(t *testing.T) {
+	hub := newHeadlessHub(t)
+	allowedKp, err := scrypt.NewEd25519KeyPair()
+	if err != nil {
+		t.Fatalf("new cert: %v", err)
+	}
+	allowedSigner, err := scrypt.SignerFromKey(allowedKp.PrivateKey)
+	if err != nil {
+		t.Fatalf("allowed signer: %v", err)
+	}
+	hub.certTrack = &scrypt.CertTrack{
+		Certs: map[int64]*scrypt.KeyPair{1: allowedKp},
+	}
+	hub.authOn = true
+	hub.sshConf.NoClientAuth = false
+	hub.sshConf.PublicKeyCallback = hub.clientVerification
+
+	badKp, err := scrypt.NewEd25519KeyPair()
+	if err != nil {
+		t.Fatalf("bad cert: %v", err)
+	}
+	badSigner, err := scrypt.SignerFromKey(badKp.PrivateKey)
+	if err != nil {
+		t.Fatalf("bad signer: %v", err)
+	}
+
+	pl := serveHubOverPipe(t, hub)
+	opConn, opReqs := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = opConn.Close() }()
+
+	// 1. Unauthorized agent rejected at SSH handshake.
+	if _, err := dialAgentOverPipe(t, hub, pl, badSigner); err == nil {
+		t.Fatal("expected unauthorized agent SSH handshake to fail")
+	}
+	assertNoOperatorEvent(t, opReqs, 80*time.Millisecond)
+
+	// 2. Authorized agent disconnects before sending client-info.
+	incompleteConn, err := dialAgentOverPipe(t, hub, pl, allowedSigner)
+	if err != nil {
+		t.Fatalf("authorized agent dial: %v", err)
+	}
+	_ = incompleteConn.Close()
+	assertNoOperatorEvent(t, opReqs, 80*time.Millisecond)
+
+	// 3. Authorized agent sends client-info then disconnects.
+	goodConn, err := dialAgentOverPipe(t, hub, pl, allowedSigner)
+	if err != nil {
+		t.Fatalf("authorized agent dial: %v", err)
+	}
+	sendAgentClientInfo(t, goodConn, interpreter.BaseInfo{
+		Hostname: "authed-box",
+		User:     "bob",
+		System:   "darwin",
+		Arch:     "arm64",
+	})
+	added := readNextOperatorEvent(t, opReqs)
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "authed-box" || added.Count != 1 {
+		t.Fatalf("unexpected added event: %+v", added)
+	}
+
+	_ = goodConn.Close()
+	removed := readNextOperatorEvent(t, opReqs)
+	if removed.Kind != types.OperatorEventSessionRemoved || removed.SessionID != added.Session.ID || removed.Count != 0 {
+		t.Fatalf("unexpected removed event: %+v", removed)
+	}
+}
+
+// TestOperatorPushEvents_RelaySession verifies relayed sessions connected via
+// HandleRelayConnect emit session_added after peer info and session_removed on drop.
+func TestOperatorPushEvents_RelaySession(t *testing.T) {
+	hub := newHeadlessHub(t)
+	pl := serveHubOverPipe(t, hub)
+
+	opConn, opReqs := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = opConn.Close() }()
+
+	relayServerConn, relayClientConn := newBufferedPipe()
+	go hub.HandleRelayConnect(relayServerConn, 99)
+
+	clientConf := &ssh.ClientConfig{
+		User:            "relay-agent",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	agentConn, chans, reqs, err := ssh.NewClientConn(relayClientConn, "relay-pipe", clientConf)
+	if err != nil {
+		t.Fatalf("relay agent SSH handshake: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for nc := range chans {
+			_ = nc.Reject(ssh.Prohibited, "no channels")
+		}
+	}()
+
+	sendAgentClientInfo(t, agentConn, interpreter.BaseInfo{
+		Hostname: "pivot-node",
+		User:     "carol",
+		System:   "linux",
+		Arch:     "amd64",
+	})
+
+	added := readNextOperatorEvent(t, opReqs)
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "pivot-node" || added.Count != 1 {
+		t.Fatalf("unexpected relay added event: %+v", added)
+	}
+
+	_ = agentConn.Close()
+	removed := readNextOperatorEvent(t, opReqs)
+	if removed.Kind != types.OperatorEventSessionRemoved || removed.SessionID != added.Session.ID || removed.Count != 0 {
+		t.Fatalf("unexpected relay removed event: %+v", removed)
+	}
+}
+
+// TestOperatorPushEvents_ClosedOperatorGraceful verifies a closed or unreading
+// operator connection does not block or disrupt delivery to healthy operators.
+func TestOperatorPushEvents_ClosedOperatorGraceful(t *testing.T) {
+	hub := newHeadlessHub(t)
+	pl := serveHubOverPipe(t, hub)
+
+	staleConn, _ := dialOperatorOverPipe(t, hub, pl)
+	healthyConn, healthyReqs := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = healthyConn.Close() }()
+
+	// Close the first operator abruptly; broadcast must remain non-blocking.
+	_ = staleConn.Close()
+
+	agentConn, err := dialAgentOverPipe(t, hub, pl, nil)
+	if err != nil {
+		t.Fatalf("agent dial: %v", err)
+	}
+	sendAgentClientInfo(t, agentConn, interpreter.BaseInfo{
+		Hostname: "steady-box",
+		User:     "dave",
+		System:   "linux",
+		Arch:     "amd64",
+	})
+
+	added := readNextOperatorEvent(t, healthyReqs)
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil || added.Session.Hostname != "steady-box" {
+		t.Fatalf("unexpected event for healthy operator: %+v", added)
+	}
+
+	_ = agentConn.Close()
+	removed := readNextOperatorEvent(t, healthyReqs)
+	if removed.Kind != types.OperatorEventSessionRemoved || removed.SessionID != added.Session.ID || removed.Count != 0 {
+		t.Fatalf("unexpected removed event for healthy operator: %+v", removed)
+	}
+}
+
+// TestOperatorPushEvents_StalledOperatorNonBlocking verifies that a connected
+// operator that stops draining events never blocks broadcastOperatorEvent even
+// when more than operatorEventQueueSize events are broadcast.
+func TestOperatorPushEvents_StalledOperatorNonBlocking(t *testing.T) {
+	hub := newHeadlessHub(t)
+	pl := serveHubOverPipe(t, hub)
+
+	// Connected operator that never reads from its reqChan.
+	stalledConn, _ := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = stalledConn.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range operatorEventQueueSize + 32 {
+			hub.broadcastOperatorEvent(types.OperatorEvent{
+				Kind:      types.OperatorEventSessionRemoved,
+				SessionID: int64(i + 1),
+				Count:     0,
+			})
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("broadcastOperatorEvent blocked on stalled operator")
+	}
+}
+
+// TestOperatorPushEvents_ListenerSessionWithAuthOn verifies a listener-role
+// agent session (ServerToListenerSession) with hub authOn=true completes
+// handshake and emits session_added (agent/l) and session_removed.
+func TestOperatorPushEvents_ListenerSessionWithAuthOn(t *testing.T) {
+	hub := newHeadlessHub(t)
+	hub.authOn = true
+	hub.sshConf.NoClientAuth = false
+	hub.sshConf.PublicKeyCallback = hub.clientVerification
+
+	pl := serveHubOverPipe(t, hub)
+	opConn, opReqs := dialOperatorOverPipe(t, hub, pl)
+	defer func() { _ = opConn.Close() }()
+
+	serverConn, clientConn := newBufferedPipe()
+	sshConf := *hub.sshConf
+	biSession := session.NewServerToListenerSession(
+		hub.Logger,
+		nil,
+		nil,
+		&sshConf,
+		hub.serverInterpreter,
+		"pipe",
+		nil,
+	)
+	biSession.SetRawConn(serverConn)
+	biSession.SetRole(session.OperatorConnector)
+	biSession.SetPeerRole(session.AgentListener)
+	biSession.SetSSHConfig(&sshConf)
+
+	notifier := make(chan error, 1)
+	biSession.AddNotifier(notifier)
+	hub.registerSession(biSession)
+	go func() {
+		defer hub.dropWebSocketSession(biSession)
+		hub.NewSSHServer(biSession)
+	}()
+
+	agentSSH, chans, reqs, err := ssh.NewClientConn(clientConn, "listener-pipe", &ssh.ClientConfig{
+		User:            "listener-agent",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("listener SSH handshake: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		for nc := range chans {
+			_ = nc.Reject(ssh.Prohibited, "no channels")
+		}
+	}()
+
+	if nErr := <-notifier; nErr != nil {
+		t.Fatalf("listener notifier error: %v", nErr)
+	}
+
+	sendAgentClientInfo(t, agentSSH, interpreter.BaseInfo{
+		Hostname: "listener-box",
+		User:     "eve",
+		System:   "linux",
+		Arch:     "arm64",
+	})
+
+	added := readNextOperatorEvent(t, opReqs)
+	if added.Kind != types.OperatorEventSessionAdded || added.Session == nil ||
+		added.Session.Role != session.AgentListener.String() ||
+		added.Session.Hostname != "listener-box" ||
+		added.Count != 1 {
+		t.Fatalf("unexpected listener added event: %+v", added)
+	}
+
+	_ = agentSSH.Close()
+	removed := readNextOperatorEvent(t, opReqs)
+	if removed.Kind != types.OperatorEventSessionRemoved || removed.SessionID != added.Session.ID || removed.Count != 0 {
+		t.Fatalf("unexpected listener removed event: %+v", removed)
 	}
 }
