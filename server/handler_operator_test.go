@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func newHeadlessHub(t *testing.T) *server {
 	}
 }
 
-func injectAgent(s *server, user, host string) {
+func injectAgent(s *server, user, host string) *session.BidirectionalSession {
 	interp := &interpreter.Interpreter{BaseInfo: interpreter.BaseInfo{
 		User: user, Hostname: host, System: "linux", Arch: "amd64",
 	}}
@@ -64,6 +65,7 @@ func injectAgent(s *server, user, host string) {
 	sess.SetPeerInfo(interp.BaseInfo)
 	sess.SetPeerRole(session.AgentConnector)
 	s.sessionTrack.Sessions[sess.GetID()] = sess
+	return sess
 }
 
 // dialOperator connects to a hub's operator endpoint and completes the
@@ -137,7 +139,7 @@ func TestInt_HubInventory(t *testing.T) {
 	if uErr := json.Unmarshal(reply, &list); uErr != nil {
 		t.Fatalf("decode list: %v", uErr)
 	}
-	if len(list.Sessions) != 1 || list.Sessions[0].Hostname != "box1" || list.Sessions[0].User != "alice" {
+	if len(list.Sessions) != 1 || list.Sessions[0].Hostname != "box1" || list.Sessions[0].User != "alice" || list.Sessions[0].HostID == "" {
 		t.Fatalf("unexpected session list: %+v", list.Sessions)
 	}
 }
@@ -263,5 +265,82 @@ func TestInt_OperatorConnectRoundTrip(t *testing.T) {
 	// Unknown handle is rejected locally, before any request is sent.
 	if _, ok := op.getHub("nope"); ok {
 		t.Fatal("getHub should not find an unattached handle")
+	}
+}
+
+// TestBuildOperatorSessionList_HostID verifies OperatorSessionInfo.HostID is
+// populated from cert fingerprint + peer info even when s.registry is nil, and
+// matches OperatorHostInfo.HostID from buildOperatorRegistryList.
+func TestBuildOperatorSessionList_HostID(t *testing.T) {
+	s := newHeadlessHub(t)
+	if s.registry != nil {
+		t.Fatal("expected newHeadlessHub to start with nil registry")
+	}
+
+	s1 := injectAgent(s, "alice", "box1")
+	s1.SetCertInfo(7, "fp-alice-1")
+
+	s2 := injectAgent(s, "alice", "box1")
+	s2.SetCertInfo(8, "fp-alice-2")
+
+	s3 := injectAgent(s, "bob", "box2") // no cert info (fp == "")
+
+	sessions := s.buildOperatorSessionList()
+	if len(sessions) != 3 {
+		t.Fatalf("expected 3 sessions, got %d", len(sessions))
+	}
+	for _, sess := range sessions {
+		if sess.HostID == "" {
+			t.Fatalf("expected HostID to be populated on session %+v", sess)
+		}
+	}
+	if sessions[0].HostID == sessions[1].HostID {
+		t.Fatalf("expected distinct cert fingerprints to yield distinct HostIDs, both got %q", sessions[0].HostID)
+	}
+	if want := hostID("fp-alice-1", s1.GetPeerInfo()); sessions[0].HostID != want {
+		t.Fatalf("session 0 HostID = %q, want %q", sessions[0].HostID, want)
+	}
+	if want := hostID("", s3.GetPeerInfo()); sessions[2].HostID != want {
+		t.Fatalf("session 2 HostID = %q, want %q", sessions[2].HostID, want)
+	}
+
+	// Verify JSON tag ("host_id,omitempty").
+	rawWith, err := json.Marshal(sessions[0])
+	if err != nil {
+		t.Fatalf("marshal session with HostID: %v", err)
+	}
+	if !strings.Contains(string(rawWith), fmt.Sprintf(`"host_id":%q`, sessions[0].HostID)) {
+		t.Fatalf("expected host_id in JSON %s", rawWith)
+	}
+	rawWithout, err := json.Marshal(types.OperatorSessionInfo{ID: 99, Role: "agent"})
+	if err != nil {
+		t.Fatalf("marshal session without HostID: %v", err)
+	}
+	if strings.Contains(string(rawWithout), "host_id") {
+		t.Fatalf("expected empty HostID to be omitted in JSON %s", rawWithout)
+	}
+
+	// Enable registry and confirm OperatorSessionInfo.HostID matches OperatorHostInfo.HostID.
+	s.registry = newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, s.Logger)
+	regList := s.buildOperatorRegistryList()
+	if !regList.Enabled {
+		t.Fatal("expected registry list to report Enabled=true")
+	}
+	if len(regList.Hosts) != 3 {
+		t.Fatalf("expected 3 registry hosts, got %d", len(regList.Hosts))
+	}
+
+	hostBySession := make(map[int64]string, len(regList.Hosts))
+	for _, h := range regList.Hosts {
+		hostBySession[h.SessionID] = h.HostID
+	}
+	for _, sess := range sessions {
+		got, ok := hostBySession[sess.ID]
+		if !ok {
+			t.Fatalf("session %d missing from registry list", sess.ID)
+		}
+		if sess.HostID != got {
+			t.Errorf("session %d HostID mismatch: OperatorSessionInfo=%q, OperatorHostInfo=%q", sess.ID, sess.HostID, got)
+		}
 	}
 }
