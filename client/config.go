@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"slider/pkg/conf"
@@ -48,6 +49,43 @@ type Config struct {
 	JsonLog       bool
 	CallerLog     bool
 	ServerURL     string
+	Tags          []string
+}
+
+// normalizeTags splits comma-separated tag entries, trims surrounding
+// whitespace, drops empty values, and deduplicates while preserving order.
+func normalizeTags(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	var out []string
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			tag := strings.TrimSpace(part)
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; ok {
+				continue
+			}
+			seen[tag] = struct{}{}
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+// newInterpreterForConfig builds the local Interpreter with config-derived metadata.
+func newInterpreterForConfig(cfg *Config) (*interpreter.Interpreter, error) {
+	i, err := interpreter.NewInterpreter()
+	if err != nil {
+		return nil, err
+	}
+	if cfg != nil {
+		i.Tags = normalizeTags(cfg.Tags)
+	}
+	return i, nil
 }
 
 // RunClient starts a client with the given configuration
@@ -56,7 +94,7 @@ func RunClient(cfg *Config) {
 
 	log := slog.NewLogger("Client")
 
-	i, iErr := interpreter.NewInterpreter()
+	i, iErr := newInterpreterForConfig(cfg)
 	if iErr != nil {
 		log.Fatalf("%v", iErr)
 	}

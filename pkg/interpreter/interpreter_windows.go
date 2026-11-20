@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -170,6 +171,9 @@ func NewInterpreter() (*Interpreter, error) {
 		systemDrive = "C:"
 	}
 	i.Shell = fmt.Sprintf("%s\\%s", systemDrive, cmdPrompt)
+	if base := stripExeSuffix(filepath.Base(i.Shell)); base != "." && base != `\` && base != "/" {
+		i.BaseInfo.Shell = base
+	}
 	i.ShellSeparator = cmdPromptSeparator
 	i.ShellArgs = cmdPromptArgs
 	i.ShellExecArgs = cmdPromptExecArgs

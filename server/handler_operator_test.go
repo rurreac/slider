@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -548,6 +550,9 @@ func TestOperatorPushEvents_SessionAddedAndRemoved(t *testing.T) {
 		User:     "alice",
 		System:   "linux",
 		Arch:     "amd64",
+		Distro:   "ubuntu",
+		Shell:    "zsh",
+		Tags:     []string{"prod", "edge"},
 		PtyOn:    true,
 	}
 	sendAgentClientInfo(t, agentConn, wantInfo)
@@ -562,10 +567,14 @@ func TestOperatorPushEvents_SessionAddedAndRemoved(t *testing.T) {
 	if added.Session == nil {
 		t.Fatal("expected non-nil Session on session_added")
 	}
-	if added.Session.Hostname != wantInfo.Hostname ||
+	if added.Session.HostID != hostID("", wantInfo) ||
+		added.Session.Hostname != wantInfo.Hostname ||
 		added.Session.User != wantInfo.User ||
 		added.Session.System != wantInfo.System ||
 		added.Session.Arch != wantInfo.Arch ||
+		added.Session.Distro != wantInfo.Distro ||
+		added.Session.Shell != wantInfo.Shell ||
+		!slices.Equal(added.Session.Tags, wantInfo.Tags) ||
 		added.Session.PtyOn != wantInfo.PtyOn ||
 		added.Session.Role != session.AgentConnector.String() ||
 		!added.Session.Active ||
@@ -582,7 +591,7 @@ func TestOperatorPushEvents_SessionAddedAndRemoved(t *testing.T) {
 	if err := json.Unmarshal(reply, &list); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(list.Sessions) != 1 || list.Sessions[0] != *added.Session {
+	if len(list.Sessions) != 1 || !reflect.DeepEqual(list.Sessions[0], *added.Session) {
 		t.Fatalf("session-list mismatch: list=%+v pushed=%+v", list.Sessions, *added.Session)
 	}
 
@@ -939,5 +948,158 @@ func TestBuildOperatorSessionList_HostID(t *testing.T) {
 		if sess.HostID != got {
 			t.Errorf("session %d HostID mismatch: OperatorSessionInfo=%q, OperatorHostInfo=%q", sess.ID, sess.HostID, got)
 		}
+	}
+}
+
+func injectAgentWithInfo(s *server, info interpreter.BaseInfo) *session.BidirectionalSession {
+	interp := &interpreter.Interpreter{BaseInfo: info}
+	sess := session.NewServerFromClientSession(s.Logger, nil, nil, nil, interp, "10.0.0.5", nil)
+	sess.SetPeerInfo(info)
+	sess.SetPeerRole(session.AgentConnector)
+	s.sessionTrack.Sessions[sess.GetID()] = sess
+	return sess
+}
+
+// TestOperatorMetadataProjection verifies Distro, Shell, and Tags are projected
+// onto both OperatorSessionInfo and OperatorHostInfo (and omitted in JSON when empty).
+func TestOperatorMetadataProjection(t *testing.T) {
+	s := newHeadlessHub(t)
+	s.registry = newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, s.Logger)
+
+	richSess := injectAgentWithInfo(s, interpreter.BaseInfo{
+		User:     "alice",
+		Hostname: "app1",
+		System:   "linux",
+		Arch:     "amd64",
+		Distro:   "ubuntu",
+		Shell:    "zsh",
+		Tags:     []string{"prod", "web"},
+		PtyOn:    true,
+	})
+	bareSess := injectAgentWithInfo(s, interpreter.BaseInfo{
+		User:     "bob",
+		Hostname: "box2",
+		System:   "darwin",
+		Arch:     "arm64",
+	})
+
+	sessions := s.buildOperatorSessionList()
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(sessions))
+	}
+
+	var richItem, bareItem types.OperatorSessionInfo
+	for _, item := range sessions {
+		switch item.ID {
+		case richSess.GetID():
+			richItem = item
+		case bareSess.GetID():
+			bareItem = item
+		}
+	}
+	if richItem.Distro != "ubuntu" || richItem.Shell != "zsh" || !slices.Equal(richItem.Tags, []string{"prod", "web"}) {
+		t.Fatalf("unexpected rich session metadata: %+v", richItem)
+	}
+	if bareItem.Distro != "" || bareItem.Shell != "" || bareItem.Tags != nil {
+		t.Fatalf("unexpected bare session metadata: %+v", bareItem)
+	}
+
+	// Empty metadata fields must be omitted from JSON.
+	bareJSON, err := json.Marshal(bareItem)
+	if err != nil {
+		t.Fatalf("marshal bare session: %v", err)
+	}
+	for _, omitted := range []string{`"distro"`, `"shell"`, `"tags"`} {
+		if strings.Contains(string(bareJSON), omitted) {
+			t.Errorf("expected %s to be omitted from session JSON: %s", omitted, bareJSON)
+		}
+	}
+
+	// Mutating projected slice must not mutate session state.
+	richItem.Tags[0] = "mutated"
+	if got := richSess.GetPeerInfo().Tags[0]; got != "prod" {
+		t.Fatalf("session Tags mutated via projection: got %q, want %q", got, "prod")
+	}
+
+	// Verify projection onto OperatorHostInfo in registry list.
+	regList := s.buildOperatorRegistryList()
+	if !regList.Enabled || len(regList.Hosts) != 2 {
+		t.Fatalf("unexpected registry list: %+v", regList)
+	}
+	var richHost, bareHost types.OperatorHostInfo
+	for _, h := range regList.Hosts {
+		switch h.Hostname {
+		case "app1":
+			richHost = h
+		case "box2":
+			bareHost = h
+		}
+	}
+	if richHost.Distro != "ubuntu" || richHost.Shell != "zsh" || !slices.Equal(richHost.Tags, []string{"prod", "web"}) {
+		t.Fatalf("unexpected rich host metadata: %+v", richHost)
+	}
+	bareHostJSON, err := json.Marshal(bareHost)
+	if err != nil {
+		t.Fatalf("marshal bare host: %v", err)
+	}
+	for _, omitted := range []string{`"distro"`, `"shell"`, `"tags"`} {
+		if strings.Contains(string(bareHostJSON), omitted) {
+			t.Errorf("expected %s to be omitted from host JSON: %s", omitted, bareHostJSON)
+		}
+	}
+}
+
+// TestInt_OperatorMetadataProjection verifies Distro, Shell, and Tags round-trip
+// over the operator SSH requests for both session-list and registry-list.
+func TestInt_OperatorMetadataProjection(t *testing.T) {
+	s := newHeadlessHub(t)
+	s.registry = newHostRegistry(filepath.Join(t.TempDir(), hostRegistryFile), 0, s.Logger)
+
+	injectAgentWithInfo(s, interpreter.BaseInfo{
+		User:     "alice",
+		Hostname: "app1",
+		System:   "linux",
+		Arch:     "amd64",
+		Distro:   "alpine",
+		Shell:    "ash",
+		Tags:     []string{"edge", "k8s"},
+	})
+
+	ts := httptest.NewServer(s.buildRouter())
+	defer ts.Close()
+
+	sshConn := dialOperator(t, s, ts)
+	defer func() { _ = sshConn.Close() }()
+
+	ok, reply, err := sshConn.SendRequest(conf.SSHRequestOperatorSessionList, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("session-list failed: ok=%v err=%v", ok, err)
+	}
+	var sessList types.OperatorSessionList
+	if uErr := json.Unmarshal(reply, &sessList); uErr != nil {
+		t.Fatalf("decode session list: %v", uErr)
+	}
+	if len(sessList.Sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(sessList.Sessions))
+	}
+	gotSess := sessList.Sessions[0]
+	if gotSess.Distro != "alpine" || gotSess.Shell != "ash" || !slices.Equal(gotSess.Tags, []string{"edge", "k8s"}) {
+		t.Fatalf("unexpected session projection: %+v", gotSess)
+	}
+
+	ok, reply, err = sshConn.SendRequest(conf.SSHRequestOperatorRegistryList, true, nil)
+	if err != nil || !ok {
+		t.Fatalf("registry-list failed: ok=%v err=%v", ok, err)
+	}
+	var regList types.OperatorRegistryList
+	if uErr := json.Unmarshal(reply, &regList); uErr != nil {
+		t.Fatalf("decode registry list: %v", uErr)
+	}
+	if !regList.Enabled || len(regList.Hosts) != 1 {
+		t.Fatalf("unexpected registry list: %+v", regList)
+	}
+	gotHost := regList.Hosts[0]
+	if gotHost.Distro != "alpine" || gotHost.Shell != "ash" || !slices.Equal(gotHost.Tags, []string{"edge", "k8s"}) {
+		t.Fatalf("unexpected host projection: %+v", gotHost)
 	}
 }

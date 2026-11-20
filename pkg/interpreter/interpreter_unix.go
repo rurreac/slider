@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -150,8 +151,11 @@ func NewInterpreter() (*Interpreter, error) {
 		return nil, fmt.Errorf("can not find a suitable shell on system %s", i.System)
 	}
 
-	if i.Shell == "" {
-		return nil, fmt.Errorf("can not find a suitable shell on system %s", i.System)
+	if base := filepath.Base(i.Shell); base != "." && base != "/" {
+		i.BaseInfo.Shell = base
+	}
+	if runtime.GOOS == "linux" {
+		i.Distro = detectLinuxDistro()
 	}
 
 	// Capture binary path
@@ -195,4 +199,19 @@ func isColorOn() bool {
 	}
 
 	return false
+}
+
+func detectLinuxDistro() string {
+	for _, path := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		id := parseOSReleaseID(f)
+		_ = f.Close()
+		if id != "" {
+			return id
+		}
+	}
+	return ""
 }
