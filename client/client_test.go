@@ -1,7 +1,13 @@
 package client
 
 import (
+	"net"
 	"os"
+	"slices"
+	"slider/pkg/conf"
+	"slider/pkg/interpreter"
+	"slider/pkg/scrypt"
+	"slider/pkg/session"
 	"slider/pkg/slog"
 	"testing"
 	"time"
@@ -106,4 +112,213 @@ func TestClientFingerprintLoading(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestNormalizeTags(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  []string
+		want []string
+	}{
+		{name: "nil", raw: nil, want: nil},
+		{name: "empty and whitespace only", raw: []string{"", " , , "}, want: nil},
+		{name: "comma separated", raw: []string{"prod,web,db"}, want: []string{"prod", "web", "db"}},
+		{
+			name: "repeated and mixed whitespace deduplicated preserving order",
+			raw:  []string{" prod , web ", "db,prod", "web", " staging "},
+			want: []string{"prod", "web", "db", "staging"},
+		},
+		{name: "preserves case", raw: []string{"Env:Prod,env:prod"}, want: []string{"Env:Prod", "env:prod"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeTags(tc.raw)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("normalizeTags(%v) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClientCommand_TagFlag(t *testing.T) {
+	t.Run("comma-separated and repeated flags", func(t *testing.T) {
+		var got *Config
+		cmd := newCommandWithRunner(func(cfg *Config) {
+			got = cfg
+		})
+		cmd.SetArgs([]string{"--tag", "prod,web", "--tag", " db , prod ", "ws://127.0.0.1:8080"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("cmd.Execute() error: %v", err)
+		}
+		if got == nil {
+			t.Fatal("expected runner to receive Config")
+		}
+		want := []string{"prod", "web", "db"}
+		if !slices.Equal(got.Tags, want) {
+			t.Fatalf("cfg.Tags = %v, want %v", got.Tags, want)
+		}
+	})
+
+	t.Run("listener mode with tags", func(t *testing.T) {
+		var got *Config
+		cmd := newCommandWithRunner(func(cfg *Config) {
+			got = cfg
+		})
+		cmd.SetArgs([]string{"--listener", "--tag", "dmz,edge"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("cmd.Execute() error: %v", err)
+		}
+		want := []string{"dmz", "edge"}
+		if !slices.Equal(got.Tags, want) {
+			t.Fatalf("cfg.Tags = %v, want %v", got.Tags, want)
+		}
+	})
+
+	t.Run("no tag flag leaves nil", func(t *testing.T) {
+		var got *Config
+		cmd := newCommandWithRunner(func(cfg *Config) {
+			got = cfg
+		})
+		cmd.SetArgs([]string{"ws://127.0.0.1:8080"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("cmd.Execute() error: %v", err)
+		}
+		if got.Tags != nil {
+			t.Fatalf("cfg.Tags = %v, want nil", got.Tags)
+		}
+	})
+}
+
+func TestClientInfoHandshake_MetadataFlowsToServer(t *testing.T) {
+	kp, err := scrypt.NewServerKeyPair()
+	if err != nil {
+		t.Fatalf("NewServerKeyPair: %v", err)
+	}
+	signer, err := scrypt.SignerFromKey(kp.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignerFromKey: %v", err)
+	}
+
+	srvSSHConf := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-slider-server"}
+	srvSSHConf.AddHostKey(signer)
+
+	interp, err := newInterpreterForConfig(&Config{
+		Tags: []string{"prod, web", "web", "eu-west"},
+	})
+	if err != nil {
+		t.Fatalf("newInterpreterForConfig: %v", err)
+	}
+	if interp.Distro == "" {
+		interp.Distro = "debian"
+	}
+
+	clientPipe, serverPipe := newDuplexPipe(t)
+	defer func() { _ = clientPipe.Close() }()
+	defer func() { _ = serverPipe.Close() }()
+
+	log := slog.NewLogger("handshake-test")
+
+	serverErrCh := make(chan error, 1)
+	var serverSess *session.BidirectionalSession
+	go func() {
+		srvConn, srvNewChan, srvReqChan, sErr := ssh.NewServerConn(serverPipe, srvSSHConf)
+		if sErr != nil {
+			serverErrCh <- sErr
+			return
+		}
+		go func() {
+			for nc := range srvNewChan {
+				_ = nc.Reject(ssh.Prohibited, "unexpected channel")
+			}
+		}()
+		serverSess = session.NewServerFromClientSession(log, nil, srvConn, srvSSHConf, interp, "127.0.0.1", nil)
+		serverSess.SetRole(session.OperatorListener)
+		serverSess.SetPeerRole(session.AgentConnector)
+		serverErrCh <- nil
+		serverSess.HandleIncomingRequests(srvReqChan)
+	}()
+
+	cliConn, cliNewChan, cliReqChan, err := ssh.NewClientConn(clientPipe, "pipe", &ssh.ClientConfig{
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		ClientVersion:   "SSH-slider-client",
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ssh.NewClientConn: %v", err)
+	}
+	sshClient := ssh.NewClient(cliConn, nil, nil)
+	go ssh.DiscardRequests(cliReqChan)
+	go func() {
+		for nc := range cliNewChan {
+			_ = nc.Reject(ssh.Prohibited, "unexpected channel")
+		}
+	}()
+
+	if sErr := <-serverErrCh; sErr != nil {
+		t.Fatalf("ssh.NewServerConn: %v", sErr)
+	}
+	defer func() {
+		_ = sshClient.Close()
+		_ = serverSess.Close()
+	}()
+
+	clientSess := session.NewClientToServerSession(log, nil, sshClient, interp, "pipe")
+	defer func() { _ = clientSess.Close() }()
+
+	c := &client{
+		Logger:      log,
+		interpreter: interp,
+	}
+	c.sendClientInfo(clientSess, &interpreter.Info{BaseInfo: c.interpreter.BaseInfo})
+
+	got := serverSess.GetPeerInfo()
+	if got.Distro != interp.Distro {
+		t.Errorf("server peer Distro = %q, want %q", got.Distro, interp.Distro)
+	}
+	if got.Shell == "" || got.Shell != interp.BaseInfo.Shell {
+		t.Errorf("server peer Shell = %q, want non-empty %q", got.Shell, interp.BaseInfo.Shell)
+	}
+	wantTags := []string{"prod", "web", "eu-west"}
+	if !slices.Equal(got.Tags, wantTags) {
+		t.Errorf("server peer Tags = %v, want %v", got.Tags, wantTags)
+	}
+	if !got.PtyOn && interp.PtyOn {
+		t.Errorf("expected PtyOn=%v to propagate", interp.PtyOn)
+	}
+	_ = conf.SSHRequestClientInfo
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+type duplexPipeConn struct {
+	r *os.File
+	w *os.File
+}
+
+func (c *duplexPipeConn) Read(p []byte) (int, error)         { return c.r.Read(p) }
+func (c *duplexPipeConn) Write(p []byte) (int, error)        { return c.w.Write(p) }
+func (c *duplexPipeConn) Close() error                       { _ = c.w.Close(); return c.r.Close() }
+func (c *duplexPipeConn) LocalAddr() net.Addr                { return pipeAddr{} }
+func (c *duplexPipeConn) RemoteAddr() net.Addr               { return pipeAddr{} }
+func (c *duplexPipeConn) SetDeadline(_ time.Time) error      { return nil }
+func (c *duplexPipeConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (c *duplexPipeConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+func newDuplexPipe(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	r1, w1, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe 1: %v", err)
+	}
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		_ = r1.Close()
+		_ = w1.Close()
+		t.Fatalf("os.Pipe 2: %v", err)
+	}
+	return &duplexPipeConn{r: r1, w: w2}, &duplexPipeConn{r: r2, w: w1}
 }

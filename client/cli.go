@@ -12,6 +12,10 @@ import (
 
 // NewCommand creates the client cobra command
 func NewCommand() *cobra.Command {
+	return newCommandWithRunner(RunClient)
+}
+
+func newCommandWithRunner(runFn func(*Config)) *cobra.Command {
 	var (
 		verbose       string
 		keepalive     time.Duration
@@ -39,6 +43,7 @@ func NewCommand() *cobra.Command {
 		clientTlsCA   string
 		jsonLog       bool
 		callerLog     bool
+		tags          []string
 	)
 
 	cmd := &cobra.Command{
@@ -99,6 +104,7 @@ to the defined Slider Server.`,
 				ClientTlsCA:   clientTlsCA,
 				JsonLog:       jsonLog,
 				CallerLog:     callerLog,
+				Tags:          normalizeTags(tags),
 			}
 
 			// Add server URL if provided
@@ -107,7 +113,7 @@ to the defined Slider Server.`,
 			}
 
 			// Call the RunClient function
-			RunClient(cfg)
+			runFn(cfg)
 			return nil
 		},
 	}
@@ -138,6 +144,7 @@ to the defined Slider Server.`,
 	cmd.Flags().StringVar(&clientTlsKey, "tls-key", "", "TLS client Key")
 	cmd.Flags().StringVar(&clientTlsCA, "tls-ca", "", "CA PEM to verify the Server TLS certificate")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
+	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Tags describing this client (comma-separated or repeated)")
 	if conf.Version == "development" {
 		cmd.Flags().BoolVar(&callerLog, "caller-log", false, "Display caller information in logs")
 	}

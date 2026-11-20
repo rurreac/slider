@@ -4,15 +4,18 @@ package types
 // reply to a session-list request. It is a read-only projection; it carries no
 // control handles.
 type OperatorSessionInfo struct {
-	ID         int64  `json:"id"`
-	Role       string `json:"role"`
-	Hostname   string `json:"hostname,omitempty"`
-	User       string `json:"user,omitempty"`
-	System     string `json:"system,omitempty"`
-	Arch       string `json:"arch,omitempty"`
-	RemoteAddr string `json:"remote_addr,omitempty"`
-	Active     bool   `json:"active"`
-	PtyOn      bool   `json:"pty_on"`
+	ID         int64    `json:"id"`
+	Role       string   `json:"role"`
+	Hostname   string   `json:"hostname,omitempty"`
+	User       string   `json:"user,omitempty"`
+	System     string   `json:"system,omitempty"`
+	Arch       string   `json:"arch,omitempty"`
+	Distro     string   `json:"distro,omitempty"`
+	Shell      string   `json:"shell,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	RemoteAddr string   `json:"remote_addr,omitempty"`
+	Active     bool     `json:"active"`
+	PtyOn      bool     `json:"pty_on"`
 }
 
 // OperatorSessionList is the reply payload to a session-list request.
@@ -74,15 +77,18 @@ type OperatorCAResp struct {
 // OperatorHostInfo is a host-registry entry projected to an operator. It is a
 // read-only view of a host the hub has tracked.
 type OperatorHostInfo struct {
-	HostID    string `json:"host_id"`
-	Online    bool   `json:"online"`
-	System    string `json:"system,omitempty"`
-	Arch      string `json:"arch,omitempty"`
-	User      string `json:"user,omitempty"`
-	Hostname  string `json:"hostname,omitempty"`
-	CertID    int64  `json:"cert_id,omitempty"`
-	SessionID int64  `json:"session_id,omitempty"`
-	LastSeen  string `json:"last_seen,omitempty"` // RFC3339
+	HostID    string   `json:"host_id"`
+	Online    bool     `json:"online"`
+	System    string   `json:"system,omitempty"`
+	Arch      string   `json:"arch,omitempty"`
+	User      string   `json:"user,omitempty"`
+	Hostname  string   `json:"hostname,omitempty"`
+	Distro    string   `json:"distro,omitempty"`
+	Shell     string   `json:"shell,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	CertID    int64    `json:"cert_id,omitempty"`
+	SessionID int64    `json:"session_id,omitempty"`
+	LastSeen  string   `json:"last_seen,omitempty"` // RFC3339
 }
 
 // OperatorRegistryList is the reply payload to an operator-registry-list request.
