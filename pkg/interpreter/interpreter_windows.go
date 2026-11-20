@@ -192,10 +192,12 @@ func NewInterpreter() (*Interpreter, error) {
 
 	if pwsh, err := exec.LookPath("pwsh.exe"); err == nil {
 		i.AdvShell = pwsh
-		i.AdvShellArgs = []string{"-NoLogo"}
+		i.AdvShellArgs = []string{"NoLogo"}
+		// If not available fallback to PowerShell in path, not the hardcoded version
 	} else if ps, err := exec.LookPath("powershell.exe"); err == nil {
 		i.AdvShell = ps
-		i.AdvShellArgs = []string{"-NoLogo"}
+		i.AdvShellArgs = []string{"NoLogo"}
+		// If not available fallback to hardcoded version
 	} else {
 		i.AdvShell = i.AltShell
 		i.AdvShellArgs = i.AltShellArgs
