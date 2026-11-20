@@ -185,9 +185,11 @@ func projectOperatorSessionInfo(sess *session.BidirectionalSession) (types.Opera
 		return types.OperatorSessionInfo{}, false
 	}
 	info := sess.GetPeerInfo()
+	_, fp := sess.GetCertInfo()
 	item := types.OperatorSessionInfo{
 		ID:       sess.GetID(),
 		Role:     sess.GetPeerRole().String(),
+		HostID:   hostID(fp, info),
 		Hostname: info.Hostname,
 		User:     info.User,
 		System:   info.System,

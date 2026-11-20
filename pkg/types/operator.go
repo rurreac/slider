@@ -6,6 +6,7 @@ package types
 type OperatorSessionInfo struct {
 	ID         int64  `json:"id"`
 	Role       string `json:"role"`
+	HostID     string `json:"host_id,omitempty"`
 	Hostname   string `json:"hostname,omitempty"`
 	User       string `json:"user,omitempty"`
 	System     string `json:"system,omitempty"`
