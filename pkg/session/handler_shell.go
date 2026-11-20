@@ -48,22 +48,34 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 	// Collect environment variables
 	var envVars []string
 	var useAltShell bool
+	var cwd string
 	for envBytes := range envChange {
 		var kv struct{ Key, Value string }
-		_ = ssh.Unmarshal(envBytes, &kv)
+		if err := ssh.Unmarshal(envBytes, &kv); err != nil {
+			s.logger.DebugWith("Failed to unmarshal environment variable",
+				slog.F("session_id", s.sessionID),
+				slog.F("err", err))
+			continue
+		}
 		// Break the loop when the closer environment variable is set
 		if kv.Key == conf.SliderCloserEnvVar && kv.Value == "true" {
 			break
-		} else {
-			envVars = append(envVars, fmt.Sprintf("%s=%s", kv.Key, kv.Value))
-			if kv.Key == conf.SliderAltShellEnvVar && kv.Value == "true" {
-				useAltShell = true
-			}
-			s.logger.DebugWith("Received environment variable",
-				slog.F("session_id", s.sessionID),
-				slog.F("key", kv.Key),
-				slog.F("value", kv.Value))
 		}
+		if kv.Key == conf.SliderCwdEnvVar {
+			cwd = kv.Value
+			s.logger.DebugWith("Received initial working directory",
+				slog.F("session_id", s.sessionID),
+				slog.F("cwd", cwd))
+			continue
+		}
+		envVars = append(envVars, fmt.Sprintf("%s=%s", kv.Key, kv.Value))
+		if kv.Key == conf.SliderAltShellEnvVar && kv.Value == "true" {
+			useAltShell = true
+		}
+		s.logger.DebugWith("Received environment variable",
+			slog.F("session_id", s.sessionID),
+			slog.F("key", kv.Key),
+			slog.F("value", kv.Value))
 	}
 	// Drain environment variable channel in background
 	go func() {
@@ -71,11 +83,13 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 		}
 	}()
 
+	cwd = s.validateShellCwd(cwd)
+
 	// Execute shell based on PTY availability of the peer
 	var exitCode int
 	var eErr error
 	if s.peerBaseInfo.PtyOn {
-		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell)
+		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell, cwd)
 	} else {
 		// Drain window change channel if not using PTY
 		go func() {
@@ -83,7 +97,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 			}
 		}()
 
-		exitCode, eErr = s.executeShellWithoutPty(sshChan, envVars, useAltShell)
+		exitCode, eErr = s.executeShellWithoutPty(sshChan, envVars, useAltShell, cwd)
 	}
 
 	// Send exit status
@@ -95,34 +109,70 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 
 }
 
+// validateShellCwd checks that cwd exists and is a directory; otherwise it logs
+// a warning and returns an empty string so the shell falls back to the default cwd.
+func (s *BidirectionalSession) validateShellCwd(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	info, err := os.Stat(cwd)
+	if err != nil {
+		s.logger.WarnWith("Invalid initial working directory, falling back to default",
+			slog.F("session_id", s.sessionID),
+			slog.F("cwd", cwd),
+			slog.F("err", err))
+		return ""
+	}
+	if !info.IsDir() {
+		s.logger.WarnWith("Initial working directory is not a directory, falling back to default",
+			slog.F("session_id", s.sessionID),
+			slog.F("cwd", cwd))
+		return ""
+	}
+	return cwd
+}
+
+// prepareShellCommand resolves the local shell binary/args and configures Env and Dir.
+func (s *BidirectionalSession) prepareShellCommand(
+	useAltShell bool,
+	envVars []string,
+	cwd string,
+) (*exec.Cmd, string, error) {
+	if s.localInterpreter == nil || s.localInterpreter.Shell == "" {
+		return nil, "", fmt.Errorf("local interpreter not found")
+	}
+	shell := s.localInterpreter.Shell
+	args := s.localInterpreter.ShellArgs
+	if useAltShell && s.localInterpreter.AltShell != "" {
+		shell = s.localInterpreter.AltShell
+		args = s.localInterpreter.AltShellArgs
+	}
+	cmd := exec.Command(shell, args...)
+	cmd.Env = append(os.Environ(), envVars...)
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
+	return cmd, shell, nil
+}
+
 // executeShellWithPty runs an interactive shell with PTY
 func (s *BidirectionalSession) executeShellWithPty(
 	channel ssh.Channel,
 	winChange <-chan []byte,
 	envVars []string,
 	useAltShell bool,
+	cwd string,
 ) (int, error) {
-	// Get the local execution parameters
-	var shell string
-	var args []string
-	if s.localInterpreter != nil && s.localInterpreter.Shell != "" {
-		shell = s.localInterpreter.Shell
-		args = s.localInterpreter.ShellArgs
-		if useAltShell && s.localInterpreter.AltShell != "" {
-			shell = s.localInterpreter.AltShell
-			args = s.localInterpreter.AltShellArgs
-		}
-	} else {
-		return 255, fmt.Errorf("local interpreter not found")
+	cmd, shell, err := s.prepareShellCommand(useAltShell, envVars, cwd)
+	if err != nil {
+		return 255, err
 	}
 
 	s.logger.DebugWith("Running SHELL on PTY",
 		slog.F("session_id", s.sessionID),
 		slog.F("shell", shell),
-		slog.F("use_alt", useAltShell))
-
-	cmd := exec.Command(shell, args...)
-	cmd.Env = append(os.Environ(), envVars...)
+		slog.F("use_alt", useAltShell),
+		slog.F("cwd", cwd))
 
 	// Get terminal size
 	cols := s.initTermSize.Width
@@ -217,28 +267,18 @@ func (s *BidirectionalSession) executeShellWithoutPty(
 	channel ssh.Channel,
 	envVars []string,
 	useAltShell bool,
+	cwd string,
 ) (int, error) {
-	// Get the local execution parameters
-	var shell string
-	var args []string
-	if s.localInterpreter != nil {
-		shell = s.localInterpreter.Shell
-		args = s.localInterpreter.ShellArgs
-		if useAltShell && s.localInterpreter.AltShell != "" {
-			shell = s.localInterpreter.AltShell
-			args = s.localInterpreter.AltShellArgs
-		}
-	} else {
-		return 255, fmt.Errorf("local interpreter not found")
+	cmd, shell, err := s.prepareShellCommand(useAltShell, envVars, cwd)
+	if err != nil {
+		return 255, err
 	}
 
 	s.logger.DebugWith("Running SHELL on NON PTY",
 		slog.F("session_id", s.sessionID),
 		slog.F("shell", shell),
-		slog.F("use_alt", useAltShell))
-
-	cmd := exec.Command(shell, args...)
-	cmd.Env = append(os.Environ(), envVars...)
+		slog.F("use_alt", useAltShell),
+		slog.F("cwd", cwd))
 
 	outRC, oErr := cmd.StdoutPipe()
 	if oErr != nil {

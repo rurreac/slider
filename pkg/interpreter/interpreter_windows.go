@@ -61,6 +61,11 @@ func (p *winPty) Wait() error {
 func StartPty(cmd *exec.Cmd, cols, rows uint32) (Pty, error) {
 	commandLine := cmd.String()
 
+	// cmd.Dir is not forwarded here because github.com/rurreac/conpty's
+	// StartConPty(commandLine, width, height, env, options...) takes no working
+	// directory parameter and ConPtyOption only exposes WithConsoleModeRaw and
+	// WithInheritCursor. Non-PTY shells on Windows and all Unix shells honor cmd.Dir.
+
 	// Enable cursor inheritance and raw console mode
 	options := []conpty.ConPtyOption{
 		conpty.WithInheritCursor(true),

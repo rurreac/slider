@@ -24,6 +24,7 @@ type Service struct {
 	envVarList    []struct{ Key, Value string }
 	interactiveOn bool
 	initTermSize  *types.TermDimensions
+	initCwd       string
 	winChannels   map[net.Conn]chan []byte
 	mutex         sync.Mutex
 	useAltShell   bool
@@ -170,26 +171,38 @@ func (s *Service) Start(conn net.Conn) error {
 		close(winChange)
 	}()
 
-	envChange := make(chan []byte, 10)
-	defer close(envChange)
+	s.mutex.Lock()
+	envVars := make([]struct{ Key, Value string }, 0, len(s.envVarList)+3)
+	envVars = append(envVars, s.envVarList...)
+	initCwd := s.initCwd
+	useAltShell := s.useAltShell
+	s.mutex.Unlock()
 
-	// Set environment variables
+	if initCwd != "" {
+		envVars = append(envVars, struct{ Key, Value string }{
+			Key:   conf.SliderCwdEnvVar,
+			Value: initCwd,
+		})
+	}
 
 	// Request alternate shell if enabled
-	if s.useAltShell {
-		var altC struct{ Key, Value string }
-		altC.Key = conf.SliderAltShellEnvVar
-		altC.Value = "true"
-		s.envVarList = append(s.envVarList, altC)
+	if useAltShell {
+		envVars = append(envVars, struct{ Key, Value string }{
+			Key:   conf.SliderAltShellEnvVar,
+			Value: "true",
+		})
 	}
 
 	// Finalize environment variables
-	var envCloser struct{ Key, Value string }
-	envCloser.Key = conf.SliderCloserEnvVar
-	envCloser.Value = "true"
-	s.envVarList = append(s.envVarList, envCloser)
+	envVars = append(envVars, struct{ Key, Value string }{
+		Key:   conf.SliderCloserEnvVar,
+		Value: "true",
+	})
 
-	for _, ev := range s.envVarList {
+	envChange := make(chan []byte, max(10, len(envVars)))
+	defer close(envChange)
+
+	for _, ev := range envVars {
 		envChange <- ssh.Marshal(ev)
 	}
 
@@ -215,6 +228,13 @@ func (s *Service) SetInteractiveOn(interactiveOn bool) {
 // SetUseAltShell sets whether to use the alternate shell
 func (s *Service) SetUseAltShell(useAlt bool) {
 	s.useAltShell = useAlt
+}
+
+// SetInitCwd sets the initial working directory for the next shell connection
+func (s *Service) SetInitCwd(cwd string) {
+	s.mutex.Lock()
+	s.initCwd = cwd
+	s.mutex.Unlock()
 }
 
 // interactiveConnPipe is extracted from instance.go to handle shell connection piping
