@@ -10,6 +10,7 @@ import (
 	"slider/pkg/instance"
 	"slider/pkg/interpreter"
 	"slider/pkg/slog"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -166,11 +167,36 @@ func (s *BidirectionalSession) prepareShellCommand(
 		args = s.localInterpreter.AdvShellArgs
 	}
 	cmd := exec.Command(shell, args...)
-	cmd.Env = append(os.Environ(), envVars...)
+	cmd.Env = mergeEnv(os.Environ(), envVars)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	return cmd, shell, nil
+}
+
+// mergeEnv overlays overrides onto base, replacing existing entries with the
+// same key so BSD/macOS getenv() sees the overridden value rather than the
+// first inherited entry.
+func mergeEnv(base, overrides []string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	for _, kv := range overrides {
+		if eq := strings.IndexByte(kv, '='); eq > 0 {
+			overrideKeys[kv[:eq]] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		if eq := strings.IndexByte(kv, '='); eq > 0 {
+			if _, replaced := overrideKeys[kv[:eq]]; replaced {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return append(out, overrides...)
 }
 
 // executeShellWithPty runs an interactive shell with PTY
