@@ -26,9 +26,10 @@ type Service struct {
 	initTermSize  *types.TermDimensions
 	initCwd       string
 	winChannels   map[net.Conn]chan []byte
-	mutex         sync.Mutex
-	useAltShell   bool
-	useAdvShell   bool
+	mutex            sync.Mutex
+	useAltShell      bool
+	useAdvShell      bool
+	shellIntegration bool
 	// exitStatus is the code the remote shell reported with its exit-status
 	// request, once it has; a shell channel that closes without one did not
 	// end on its own (the session or its hub went away).
@@ -173,11 +174,12 @@ func (s *Service) Start(conn net.Conn) error {
 	}()
 
 	s.mutex.Lock()
-	envVars := make([]struct{ Key, Value string }, 0, len(s.envVarList)+4)
+	envVars := make([]struct{ Key, Value string }, 0, len(s.envVarList)+5)
 	envVars = append(envVars, s.envVarList...)
 	initCwd := s.initCwd
 	useAltShell := s.useAltShell
 	useAdvShell := s.useAdvShell
+	shellIntegration := s.shellIntegration
 	s.mutex.Unlock()
 
 	if initCwd != "" {
@@ -199,6 +201,14 @@ func (s *Service) Start(conn net.Conn) error {
 	if useAdvShell {
 		envVars = append(envVars, struct{ Key, Value string }{
 			Key:   conf.SliderAdvShellEnvVar,
+			Value: "true",
+		})
+	}
+
+	// Request shell integration (OSC 133 / OSC 7) if enabled
+	if shellIntegration {
+		envVars = append(envVars, struct{ Key, Value string }{
+			Key:   conf.SliderShellIntegrationEnvVar,
 			Value: "true",
 		})
 	}
@@ -253,6 +263,13 @@ func (s *Service) SetUseAdvShell(useAdv bool) {
 func (s *Service) SetInitCwd(cwd string) {
 	s.mutex.Lock()
 	s.initCwd = cwd
+	s.mutex.Unlock()
+}
+
+// SetShellIntegration sets whether to request opt-in OSC 133 / OSC 7 shell integration
+func (s *Service) SetShellIntegration(enable bool) {
+	s.mutex.Lock()
+	s.shellIntegration = enable
 	s.mutex.Unlock()
 }
 

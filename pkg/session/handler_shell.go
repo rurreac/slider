@@ -49,6 +49,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 	var envVars []string
 	var useAltShell bool
 	var useAdvShell bool
+	var shellIntegration bool
 	var cwd string
 	for envBytes := range envChange {
 		var kv struct{ Key, Value string }
@@ -75,6 +76,12 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 			}
 			continue
 		}
+		if kv.Key == conf.SliderShellIntegrationEnvVar {
+			if kv.Value == "true" || kv.Value == "1" {
+				shellIntegration = true
+			}
+			continue
+		}
 		envVars = append(envVars, fmt.Sprintf("%s=%s", kv.Key, kv.Value))
 		if kv.Key == conf.SliderAltShellEnvVar && kv.Value == "true" {
 			useAltShell = true
@@ -96,7 +103,7 @@ func (s *BidirectionalSession) HandleShell(nc ssh.NewChannel) error {
 	var exitCode int
 	var eErr error
 	if s.peerBaseInfo.PtyOn {
-		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell, useAdvShell, cwd)
+		exitCode, eErr = s.executeShellWithPty(sshChan, winChange, envVars, useAltShell, useAdvShell, shellIntegration, cwd)
 	} else {
 		// Drain window change channel if not using PTY
 		go func() {
@@ -173,11 +180,29 @@ func (s *BidirectionalSession) executeShellWithPty(
 	envVars []string,
 	useAltShell bool,
 	useAdvShell bool,
+	shellIntegration bool,
 	cwd string,
 ) (int, error) {
 	cmd, shell, err := s.prepareShellCommand(useAltShell, useAdvShell, envVars, cwd)
 	if err != nil {
 		return 255, err
+	}
+
+	if shellIntegration {
+		cleanup, applied, siErr := applyShellIntegration(cmd, shell)
+		if siErr != nil {
+			s.logger.DebugWith("Shell integration setup failed, falling back to plain shell",
+				slog.F("session_id", s.sessionID),
+				slog.F("shell", shell),
+				slog.F("err", siErr))
+		} else if cleanup != nil {
+			defer cleanup()
+		}
+		if applied {
+			s.logger.DebugWith("Enabled opt-in shell integration",
+				slog.F("session_id", s.sessionID),
+				slog.F("shell", shell))
+		}
 	}
 
 	s.logger.DebugWith("Running SHELL on PTY",

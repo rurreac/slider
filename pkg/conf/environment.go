@@ -24,4 +24,6 @@ const (
 	SliderCloserEnvVar = "S_ENV_CLOSER"
 	// Initial working directory for shell channels
 	SliderCwdEnvVar = "S_CWD"
+	// Enable opt-in OSC 133 / OSC 7 shell integration if "true" or "1"
+	SliderShellIntegrationEnvVar = "S_SHELL_INTEGRATION"
 )

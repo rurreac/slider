@@ -93,10 +93,10 @@ func findNixShell() string {
 }
 
 var advUnixShells = []string{
-	"/bin/zsh",
-	"/usr/bin/zsh",
 	"/bin/bash",
 	"/usr/bin/bash",
+	"/bin/zsh",
+	"/usr/bin/zsh",
 	"/bin/fish",
 	"/usr/bin/fish",
 }
@@ -118,7 +118,7 @@ func findAdvUnixShell(envShell string, ptyOn bool, fallback string) string {
 			return sh
 		}
 	}
-	for _, name := range []string{"zsh", "bash", "fish"} {
+	for _, name := range []string{"bash", "zsh", "fish"} {
 		if p, err := exec.LookPath(name); err == nil {
 			return p
 		}
