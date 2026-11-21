@@ -285,3 +285,76 @@ func TestHandleShell_ShellIntegrationPTY(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleShell_BashSelfMutatingPromptCommand verifies shell integration
+// survives distros like Kali Linux whose .bashrc sets
+// PROMPT_COMMAND="PROMPT_COMMAND=echo" (which otherwise overwrites PROMPT_COMMAND
+// on the first prompt).
+func TestHandleShell_BashSelfMutatingPromptCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX bash PTY test")
+	}
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		t.Skip("/bin/bash not available")
+	}
+
+	fakeHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeHome, ".bashrc"), []byte("PROMPT_COMMAND='PROMPT_COMMAND=echo'\n"), 0600); err != nil {
+		t.Fatalf("write .bashrc: %v", err)
+	}
+
+	agentSess := NewTestSession(101).
+		WithRole(AgentListener).
+		WithPeerRole(OperatorListener).
+		Build()
+	agentSess.localInterpreter = &interpreter.Interpreter{
+		BaseInfo:  interpreter.BaseInfo{PtyOn: true},
+		Shell:     "/bin/bash",
+		ShellArgs: []string{"-i"},
+	}
+	agentSess.peerBaseInfo = interpreter.BaseInfo{PtyOn: true}
+
+	cliConn := newInMemorySSHPair(t, agentSess)
+	ch, reqs, err := cliConn.OpenChannel(conf.SSHRequestShell, nil)
+	if err != nil {
+		t.Fatalf("OpenChannel(shell): %v", err)
+	}
+	defer func() { _ = ch.Close() }()
+	go ssh.DiscardRequests(reqs)
+
+	for _, ev := range []struct{ Key, Value string }{
+		{Key: "HOME", Value: fakeHome},
+		{Key: conf.SliderShellIntegrationEnvVar, Value: "1"},
+		{Key: conf.SliderCloserEnvVar, Value: "true"},
+	} {
+		if _, sErr := ch.SendRequest(conf.SSHRequestEnv, true, ssh.Marshal(ev)); sErr != nil {
+			t.Fatalf("SendRequest(env %s): %v", ev.Key, sErr)
+		}
+	}
+
+	// Run two commands so PROMPT_COMMAND fires across multiple prompts after
+	// the initial self-mutating PROMPT_COMMAND=echo runs.
+	if _, err := io.WriteString(ch, "true\nfalse\nexit 0\n"); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	var outBuf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { _, rErr := io.Copy(&outBuf, ch); done <- rErr }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out; output:\n%q", outBuf.String())
+	}
+
+	out := outBuf.String()
+	if !strings.Contains(out, "\x1b]133;D;0\x07") {
+		t.Errorf("expected OSC 133;D;0 after first command:\n%q", out)
+	}
+	if !strings.Contains(out, "\x1b]133;D;1\x07") {
+		t.Errorf("expected OSC 133;D;1 after second command (must survive Kali PROMPT_COMMAND=echo):\n%q", out)
+	}
+	if strings.Count(out, "\x1b]7;file://") < 2 {
+		t.Errorf("expected OSC 7 on multiple prompts:\n%q", out)
+	}
+}

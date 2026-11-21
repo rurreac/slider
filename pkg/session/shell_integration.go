@@ -279,6 +279,14 @@ if [ -z "${__SLIDER_SI_INSTALLED:-}" ]; then
   __SLIDER_SI_INSTALLED=1
   __SLIDER_SI_CMD_RAN=0
   __SLIDER_SI_IN_PROMPT=1
+  __slider_si_orig_pc=""
+  __slider_si_orig_pc_arr=()
+
+  if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
+    __slider_si_orig_pc_arr=("${PROMPT_COMMAND[@]}")
+  elif [ -n "${PROMPT_COMMAND:-}" ]; then
+    __slider_si_orig_pc="${PROMPT_COMMAND}"
+  fi
 
   __slider_si_preexec() {
     if [ "${__SLIDER_SI_IN_PROMPT:-0}" = "1" ]; then
@@ -290,33 +298,37 @@ if [ -z "${__SLIDER_SI_INSTALLED:-}" ]; then
     fi
   }
 
-  __slider_si_precmd() {
+  __slider_si_prompt_wrapper() {
     local __s=$?
     __SLIDER_SI_IN_PROMPT=1
     if [ "${__SLIDER_SI_CMD_RAN:-0}" = "1" ]; then
       printf '\033]133;D;%d\007' "$__s"
       __SLIDER_SI_CMD_RAN=0
     fi
+    if [ "${#__slider_si_orig_pc_arr[@]}" -gt 0 ]; then
+      local __pc
+      for __pc in "${__slider_si_orig_pc_arr[@]}"; do
+        (exit "$__s")
+        eval "$__pc"
+      done
+    elif [ -n "${__slider_si_orig_pc:-}" ]; then
+      local __saved_pc="$PROMPT_COMMAND"
+      (exit "$__s")
+      eval "$__slider_si_orig_pc"
+      if [ "$PROMPT_COMMAND" != "$__saved_pc" ]; then
+        __slider_si_orig_pc="$PROMPT_COMMAND"
+        PROMPT_COMMAND="$__saved_pc"
+      fi
+    fi
     local __p="${PWD//\%/%25}"
     __p="${__p// /%20}"
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-$(hostname)}" "$__p"
     printf '\033]133;A\007'
-  }
-
-  __slider_si_postcmd() {
     __SLIDER_SI_IN_PROMPT=0
   }
 
   trap '__slider_si_preexec' DEBUG
-  if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
-    PROMPT_COMMAND=('__slider_si_precmd' "${PROMPT_COMMAND[@]}" '__slider_si_postcmd')
-  elif [ -z "${PROMPT_COMMAND:-}" ]; then
-    PROMPT_COMMAND='__slider_si_precmd; __slider_si_postcmd'
-  else
-    __slider_orig_pc="${PROMPT_COMMAND%;}"
-    PROMPT_COMMAND="__slider_si_precmd; ${__slider_orig_pc}; __slider_si_postcmd"
-    unset __slider_orig_pc
-  fi
+  PROMPT_COMMAND='__slider_si_prompt_wrapper'
 fi
 `
 
