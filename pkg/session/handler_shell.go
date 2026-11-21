@@ -189,7 +189,7 @@ func (s *BidirectionalSession) executeShellWithPty(
 	}
 
 	if shellIntegration {
-		cleanup, applied, siErr := applyShellIntegration(cmd, shell)
+		cleanup, applied, siErr := interpreter.ApplyShellIntegration(cmd, shell)
 		if siErr != nil {
 			s.logger.DebugWith("Shell integration setup failed, falling back to plain shell",
 				slog.F("session_id", s.sessionID),

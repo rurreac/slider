@@ -1,4 +1,4 @@
-package session
+package interpreter
 
 import (
 	"encoding/base64"
@@ -47,7 +47,7 @@ func detectShellKind(shellPath string) shellKind {
 	}
 }
 
-// applyShellIntegration injects a non-invasive shell hook into cmd so the
+// ApplyShellIntegration injects a non-invasive shell hook into cmd so the
 // interactive PTY shell emits OSC 133 (prompt/command/exit boundaries) and
 // OSC 7 (live working directory).
 //
@@ -56,7 +56,7 @@ func detectShellKind(shellPath string) shellKind {
 // RAM-backed /dev/shm on Linux) which is removed by the returned cleanup func.
 //
 // Unsupported shells return (nil, false, nil) without modifying cmd.
-func applyShellIntegration(cmd *exec.Cmd, shellPath string) (func(), bool, error) {
+func ApplyShellIntegration(cmd *exec.Cmd, shellPath string) (func(), bool, error) {
 	switch detectShellKind(shellPath) {
 	case shellKindZsh:
 		cleanup, err := setupZshIntegration(cmd)
@@ -160,15 +160,36 @@ func setupBashIntegration(cmd *exec.Cmd) (func(), error) {
 	return cleanup, nil
 }
 
+// insertBashRCFile injects --rcfile <rcPath> into cmd.Args. Because bash
+// ignores --rcfile when invoked as a login shell (-l / --login), login flags
+// are converted into -i plus _SLIDER_LOGIN=1 so bashInitScript sources the
+// user's login profiles before installing the hooks.
 func insertBashRCFile(cmd *exec.Cmd, rcPath string) {
 	origArgs := cmd.Args
-	newArgs := make([]string, 0, len(origArgs)+2)
+	newArgs := make([]string, 0, len(origArgs)+3)
 	if len(origArgs) > 0 {
 		newArgs = append(newArgs, origArgs[0])
 	}
 	newArgs = append(newArgs, "--rcfile", rcPath)
+	isLogin := false
+	hasInteractive := false
 	if len(origArgs) > 1 {
-		newArgs = append(newArgs, origArgs[1:]...)
+		for _, a := range origArgs[1:] {
+			if a == "-l" || a == "--login" {
+				isLogin = true
+				continue
+			}
+			if a == "-i" {
+				hasInteractive = true
+			}
+			newArgs = append(newArgs, a)
+		}
+	}
+	if isLogin {
+		if !hasInteractive {
+			newArgs = append(newArgs, "-i")
+		}
+		cmd.Env = setEnvValue(cmd.Env, "_SLIDER_LOGIN", "1")
 	}
 	cmd.Args = newArgs
 }
@@ -272,8 +293,20 @@ if [[ -z "${__SLIDER_SI_INSTALLED:-}" ]]; then
 fi
 `
 
-const bashInitScript = `[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
-[ -r "${HOME}/.bashrc" ] && . "${HOME}/.bashrc"
+const bashInitScript = `if [ "${_SLIDER_LOGIN:-}" = "1" ]; then
+  unset _SLIDER_LOGIN
+  [ -r /etc/profile ] && . /etc/profile
+  if [ -r "${HOME}/.bash_profile" ]; then
+    . "${HOME}/.bash_profile"
+  elif [ -r "${HOME}/.bash_login" ]; then
+    . "${HOME}/.bash_login"
+  elif [ -r "${HOME}/.profile" ]; then
+    . "${HOME}/.profile"
+  fi
+else
+  [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
+  [ -r "${HOME}/.bashrc" ] && . "${HOME}/.bashrc"
+fi
 
 if [ -z "${__SLIDER_SI_INSTALLED:-}" ]; then
   __SLIDER_SI_INSTALLED=1
