@@ -13,6 +13,7 @@ type OperatorSessionInfo struct {
 	Arch       string   `json:"arch,omitempty"`
 	Distro     string   `json:"distro,omitempty"`
 	Shell      string   `json:"shell,omitempty"`
+	AdvShell   string   `json:"adv_shell,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
 	RemoteAddr string   `json:"remote_addr,omitempty"`
 	Active     bool     `json:"active"`
@@ -108,6 +109,7 @@ type OperatorHostInfo struct {
 	Hostname  string   `json:"hostname,omitempty"`
 	Distro    string   `json:"distro,omitempty"`
 	Shell     string   `json:"shell,omitempty"`
+	AdvShell  string   `json:"adv_shell,omitempty"`
 	Tags      []string `json:"tags,omitempty"`
 	CertID    int64    `json:"cert_id,omitempty"`
 	SessionID int64    `json:"session_id,omitempty"`

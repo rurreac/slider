@@ -1044,7 +1044,8 @@ func TestOperatorMetadataProjection(t *testing.T) {
 		System:   "linux",
 		Arch:     "amd64",
 		Distro:   "ubuntu",
-		Shell:    "zsh",
+		Shell:    "bash",
+		AdvShell: "zsh",
 		Tags:     []string{"prod", "web"},
 		PtyOn:    true,
 	})
@@ -1069,10 +1070,10 @@ func TestOperatorMetadataProjection(t *testing.T) {
 			bareItem = item
 		}
 	}
-	if richItem.Distro != "ubuntu" || richItem.Shell != "zsh" || !slices.Equal(richItem.Tags, []string{"prod", "web"}) {
+	if richItem.Distro != "ubuntu" || richItem.Shell != "bash" || richItem.AdvShell != "zsh" || !slices.Equal(richItem.Tags, []string{"prod", "web"}) {
 		t.Fatalf("unexpected rich session metadata: %+v", richItem)
 	}
-	if bareItem.Distro != "" || bareItem.Shell != "" || bareItem.Tags != nil {
+	if bareItem.Distro != "" || bareItem.Shell != "" || bareItem.AdvShell != "" || bareItem.Tags != nil {
 		t.Fatalf("unexpected bare session metadata: %+v", bareItem)
 	}
 
@@ -1081,7 +1082,7 @@ func TestOperatorMetadataProjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal bare session: %v", err)
 	}
-	for _, omitted := range []string{`"distro"`, `"shell"`, `"tags"`} {
+	for _, omitted := range []string{`"distro"`, `"shell"`, `"adv_shell"`, `"tags"`} {
 		if strings.Contains(string(bareJSON), omitted) {
 			t.Errorf("expected %s to be omitted from session JSON: %s", omitted, bareJSON)
 		}
@@ -1107,7 +1108,7 @@ func TestOperatorMetadataProjection(t *testing.T) {
 			bareHost = h
 		}
 	}
-	if richHost.Distro != "ubuntu" || richHost.Shell != "zsh" || !slices.Equal(richHost.Tags, []string{"prod", "web"}) {
+	if richHost.Distro != "ubuntu" || richHost.Shell != "bash" || richHost.AdvShell != "zsh" || !slices.Equal(richHost.Tags, []string{"prod", "web"}) {
 		t.Fatalf("unexpected rich host metadata: %+v", richHost)
 	}
 	bareHostJSON, err := json.Marshal(bareHost)

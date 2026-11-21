@@ -20,6 +20,7 @@ type BaseInfo struct {
 	LaunchDir string   `json:"LaunchDir"`
 	Distro    string   `json:"Distro,omitempty"`
 	Shell     string   `json:"Shell,omitempty"`
+	AdvShell  string   `json:"AdvShell,omitempty"`
 	Tags      []string `json:"Tags,omitempty"`
 }
 

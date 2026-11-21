@@ -184,6 +184,9 @@ func NewInterpreter() (*Interpreter, error) {
 	i.AltShellExecArgs = cmdArgs
 
 	i.AdvShell = findAdvUnixShell(os.Getenv("SHELL"), i.PtyOn, i.Shell)
+	if base := filepath.Base(i.AdvShell); base != "." && base != "/" {
+		i.BaseInfo.AdvShell = base
+	}
 	if i.PtyOn {
 		i.AdvShellArgs = []string{"-i"}
 	} else {
