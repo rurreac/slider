@@ -719,6 +719,10 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		serveShellStream(w, r, snapshot, cols, rows, ch)
 	})
 
+	mux.HandleFunc("GET /api/shell/ws", func(w http.ResponseWriter, r *http.Request) {
+		serveShellWS(ctrl, w, r)
+	})
+
 	mux.HandleFunc("POST /api/shell/detach", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Sid string `json:"sid"`

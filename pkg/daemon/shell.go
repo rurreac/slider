@@ -32,6 +32,12 @@ import (
 // one copy per cap of new output rather than one per chunk.
 const shellBufCap = 4 * 1024 * 1024
 
+type rawShellEvent struct {
+	Data   []byte
+	Exit   bool
+	Reason string
+}
+
 type shellSession struct {
 	io     io.ReadWriteCloser
 	resize func(cols, rows uint32)
@@ -43,10 +49,39 @@ type shellSession struct {
 	session int64
 	local   bool
 
-	mu   sync.Mutex
-	buf  []byte // recent output, base64-encodable, for replay on (re)attach
-	cols uint32 // current terminal size, so a replay renders at the source size
-	rows uint32
+	mu      sync.Mutex
+	buf     []byte // recent output, raw bytes, for replay on (re)attach
+	cols    uint32 // current terminal size, so a replay renders at the source size
+	rows    uint32
+	rawSubs map[chan rawShellEvent]struct{}
+	closed  bool
+}
+
+func (ss *shellSession) publishRawLocked(ev rawShellEvent) {
+	for ch := range ss.rawSubs {
+		select {
+		case ch <- ev:
+		default:
+			// Slow consumer: drop rather than stall the PTY reader.
+		}
+	}
+}
+
+func (ss *shellSession) closeRaw(reason string) {
+	ss.mu.Lock()
+	if !ss.closed {
+		ss.closed = true
+		ev := rawShellEvent{Exit: true, Reason: reason}
+		for ch := range ss.rawSubs {
+			select {
+			case ch <- ev:
+			default:
+			}
+			close(ch)
+			delete(ss.rawSubs, ch)
+		}
+	}
+	ss.mu.Unlock()
 }
 
 // localShell is a shell on this machine behind a pseudo-terminal, presented
@@ -269,6 +304,7 @@ func (ss *shellSession) pump() {
 				ss.buf = append(ss.buf[:0], ss.buf[len(ss.buf)-shellBufCap:]...)
 			}
 			ss.bus.publish("data", base64.StdEncoding.EncodeToString(chunk))
+			ss.publishRawLocked(rawShellEvent{Data: chunk})
 			ss.mu.Unlock()
 		}
 		if rErr != nil {
@@ -295,6 +331,45 @@ func (s *Shells) Stream(sid string) (snapshot string, cols, rows uint32, ch chan
 	cols, rows = ss.cols, ss.rows
 	ch, unsub = ss.bus.subscribe()
 	ss.mu.Unlock()
+	return snapshot, cols, rows, ch, unsub, true
+}
+
+// StreamRaw returns a raw byte copy of the scrollback snapshot, the current
+// terminal size, and a live raw-chunk channel for zero-base64 binary WebSocket
+// streaming.
+func (s *Shells) StreamRaw(sid string) (snapshot []byte, cols, rows uint32, ch chan rawShellEvent, unsub func(), ok bool) {
+	ss, found := s.get(sid)
+	if !found {
+		return nil, 0, 0, nil, nil, false
+	}
+	ss.mu.Lock()
+	if ss.closed {
+		ss.mu.Unlock()
+		return nil, 0, 0, nil, nil, false
+	}
+	tail := ss.buf
+	if len(tail) > shellBufCap {
+		tail = tail[len(tail)-shellBufCap:]
+	}
+	if len(tail) > 0 {
+		snapshot = append([]byte(nil), tail...)
+	}
+	cols, rows = ss.cols, ss.rows
+	ch = make(chan rawShellEvent, 128)
+	if ss.rawSubs == nil {
+		ss.rawSubs = make(map[chan rawShellEvent]struct{})
+	}
+	ss.rawSubs[ch] = struct{}{}
+	ss.mu.Unlock()
+
+	unsub = func() {
+		ss.mu.Lock()
+		if _, exists := ss.rawSubs[ch]; exists {
+			delete(ss.rawSubs, ch)
+			close(ch)
+		}
+		ss.mu.Unlock()
+	}
 	return snapshot, cols, rows, ch, unsub, true
 }
 
@@ -341,6 +416,11 @@ func (s *Shells) close(sid string, exited bool) error {
 	if !ok {
 		return nil
 	}
+	reason := "closed"
+	if exited {
+		reason = "exited"
+	}
+	ss.closeRaw(reason)
 	ss.once.Do(func() { _ = ss.io.Close() })
 	if s.onClose != nil {
 		s.onClose(sid, ss, exited)
@@ -355,6 +435,7 @@ func (s *Shells) CloseAll() {
 	s.items = make(map[string]*shellSession)
 	s.mu.Unlock()
 	for _, ss := range items {
+		ss.closeRaw("closed")
 		ss.once.Do(func() { _ = ss.io.Close() })
 	}
 }
