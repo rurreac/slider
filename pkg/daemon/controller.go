@@ -100,6 +100,8 @@ type Controller struct {
 
 	ctlMu sync.RWMutex
 	ctl   *ctlServer
+
+	workspaces *WorkspaceStore
 }
 
 // NewController wires the supervisor's callbacks into the event bus.
@@ -123,6 +125,7 @@ func NewController() *Controller {
 	_ = os.RemoveAll(openedFilesDir())
 	c.watch = NewFileWatcher(time.Second, func(f WatchedFile) { c.bus.publish("filechange", f) })
 	c.settings = loadSettings()
+	c.workspaces = newWorkspaceStore()
 	c.ssh = newSSHManager(c.SSHAgentConfig)
 	c.fwd.SetSSH(c.ssh)
 	c.shells.SetSSH(c.ssh)
@@ -133,6 +136,9 @@ func NewController() *Controller {
 
 // SSH returns the Direct SSH host manager.
 func (c *Controller) SSH() *SSHManager { return c.ssh }
+
+// Workspaces returns the server-side Sessions & Layout Blueprints store.
+func (c *Controller) Workspaces() *WorkspaceStore { return c.workspaces }
 
 // SSHAgentConfig returns the persisted SSH agent mode and custom socket path.
 func (c *Controller) SSHAgentConfig() (string, string) {

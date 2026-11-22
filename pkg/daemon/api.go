@@ -1336,6 +1336,77 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("GET /api/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, ctrl.Workspaces().State())
+	})
+
+	mux.HandleFunc("PUT /api/workspaces/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActiveSession string             `json:"active_session"`
+			Sessions      []WorkspaceSession `json:"sessions"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if err := ctrl.Workspaces().SaveSessions(body.ActiveSession, body.Sessions); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		st := ctrl.Workspaces().State()
+		ctrl.Bus().publish("workspaces", st)
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("POST /api/workspaces/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var body WorkspaceSession
+		if !decode(w, r, &body) {
+			return
+		}
+		saved, err := ctrl.Workspaces().UpsertSession(body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		ctrl.Bus().publish("workspaces", ctrl.Workspaces().State())
+		writeJSON(w, http.StatusOK, saved)
+	})
+
+	mux.HandleFunc("DELETE /api/workspaces/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if err := ctrl.Workspaces().DeleteSession(r.URL.Query().Get("id")); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		ctrl.Bus().publish("workspaces", ctrl.Workspaces().State())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/workspaces/blueprints", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, ctrl.Workspaces().Blueprints())
+	})
+
+	mux.HandleFunc("POST /api/workspaces/blueprints", func(w http.ResponseWriter, r *http.Request) {
+		var body LayoutBlueprint
+		if !decode(w, r, &body) {
+			return
+		}
+		saved, err := ctrl.Workspaces().UpsertBlueprint(body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		ctrl.Bus().publish("workspaces", ctrl.Workspaces().State())
+		writeJSON(w, http.StatusOK, saved)
+	})
+
+	mux.HandleFunc("DELETE /api/workspaces/blueprints", func(w http.ResponseWriter, r *http.Request) {
+		if err := ctrl.Workspaces().DeleteBlueprint(r.URL.Query().Get("id")); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		ctrl.Bus().publish("workspaces", ctrl.Workspaces().State())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		serveEvents(w, r, ctrl.Bus())
 	})
