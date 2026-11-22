@@ -26,6 +26,10 @@ func main() {
 	)
 	flag.Parse()
 
+	if *dir != "" {
+		daemon.SetConfigDir(*dir)
+	}
+
 	ctrl := daemon.NewController()
 	defer ctrl.Shutdown()
 

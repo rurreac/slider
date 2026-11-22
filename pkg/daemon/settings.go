@@ -73,9 +73,22 @@ type Settings struct {
 // settingsPathOverride, when set, replaces the user config location (tests).
 var settingsPathOverride string
 
+// configDirOverride, when set via SetConfigDir (e.g. sliderd --dir), redirects
+// all daemon state files (settings, saved hubs, ssh hosts, workspaces) into dir.
+var configDirOverride string
+
+// SetConfigDir overrides the base directory for all daemon state files. Call
+// before NewController. Passing "" restores the default directory.
+func SetConfigDir(dir string) {
+	configDirOverride = dir
+}
+
 func settingsFile() string {
 	if settingsPathOverride != "" {
 		return settingsPathOverride
+	}
+	if configDirOverride != "" {
+		return filepath.Join(configDirOverride, "settings.json")
 	}
 	base, err := os.UserConfigDir()
 	if err != nil {
