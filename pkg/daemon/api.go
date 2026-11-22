@@ -1407,6 +1407,22 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
+	// Fleet Runner: parallel non-interactive exec across mixed Slider agents
+	// and Direct SSH hosts, returning per-host results and SHA-256 grouped
+	// consensus/anomaly buckets.
+	mux.HandleFunc("POST /api/fleet/exec", func(w http.ResponseWriter, r *http.Request) {
+		var body FleetExecRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		resp, err := ctrl.FleetExec(r.Context(), body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		serveEvents(w, r, ctrl.Bus())
 	})
