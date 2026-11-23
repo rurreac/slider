@@ -175,7 +175,15 @@ This may help you blend Slider with your environment.
 The size of the file is currently limited to 2MiB which should be enough for an HTML template with embedded images.
 
 ##### `--http-version`:
-Disabled by default, it will serve a JSON with current Proto and Slider version at `/version`. 
+Disabled by default, it will serve a JSON with current Proto and Slider version at `/version`.
+
+##### `--http-health`:
+Disabled by default, it will serve a health check endpoint (`200 OK`) at `/health`.
+
+##### `--registry`, `--registry-path`, `--registry-expiry`:
+Disabled by default. When `--registry` is enabled, Slider tracks connected Clients in a persisted host registry (`host-registry.json` in the "[Slider Home directory](#s_home)", or the custom path given to `--registry-path`), keeping host entries across restarts and reconnects.
+
+Offline hosts not seen within `--registry-expiry` (default `168h0m0s`) are pruned automatically; setting it to `0` disables pruning. A hub always runs with `--registry` enabled.
 
 ##### `--http-redirect`:
 A redirect parameter must be at least a URL with a valid scheme and host (`http[s]://<host>[:<port>]`).
@@ -289,6 +297,7 @@ Running an interactive session provides its own sets of commands:
   Command           Description                                         
   -------           -----------                                         
   cd, chdir         Change remote directory                             
+  chmod             Change remote file permissions                      
   execute           Runs a command remotely from the current directory  
   exit              Exits Console and terminates the Server             
   get, download     Download file or directory from remote              
@@ -378,6 +387,7 @@ Usage: Usage: connect [flags] <host_address:port>
 
   -i, --cert-id int       Specify certID for SSH key authentication
   -d, --dns string        Use custom DNS resolver
+  -H, --hub string        Target an attached hub handle instead of the local hub
   -p, --proto string      Use custom proto (default "slider-v3")
   -t, --tls-cert string   Use custom client TLS certificate
   -k, --tls-key string    Use custom client TLS key
@@ -387,6 +397,8 @@ then we'll need to use the `connect` command.
 
 This command will try to open a Session in the background, and you will be notified whether the connection was
 successful or not. `connect` will hold until that confirmation is given, or otherwise considered timed out (10s).
+
+Passing `-H <handle>` instructs an attached hub to dial the Listener itself instead of connecting from the local Server.
 
 Servers will disable authentication on connections to a Listener even if the Server is started with `--auth` since authentication is handled on the target side.
 
@@ -398,7 +410,7 @@ Servers will be rejected if their fingerprint is not successfully verified. To a
 the `-i` flag to specify the certificate ID that corresponds to the fingerprint used by the listener.
 
 Depending on configuration, a TLS Listener may require you to provide a valid certificate for client authentication. 
-In this case, you can provide a certificate and key (flags `-c`, `-k`) signed with the same CA.
+In this case, you can provide a certificate and key (flags `-t`, `-k`) signed with the same CA.
 
 ##### SOCKS
 ```
@@ -641,6 +653,7 @@ Flags:
       --proto string                Set your own proto string (default "slider-v3")
       --relay                       Client will also act as a Relay (accepts Agents, connects to Server)
       --retry                       Retries reconnection indefinitely
+      --tag strings                 Tags describing this client (comma-separated or repeated)
       --tls-ca string               CA PEM to verify the Server TLS certificate
       --tls-cert string             TLS client Certificate
       --tls-key string              TLS client Key
@@ -669,6 +682,9 @@ it to this one.
 
 Keepalive ensures that non listener clients terminate their connection to the server and shutdown, completely disabling
 the keepalive will leave not listener clients hanging forever.
+
+##### `--tag`:
+Attaches one or more descriptive tags to the Client (comma-separated or by repeating the flag). Tags are advertised to the Server and exposed in the host registry and operator views.
 
 #### Relay Client Flags
 
@@ -738,10 +754,10 @@ Allows you to provide a custom DNS to resolve the Server address rather than usi
 ##### `--proto`:
 The same considerations as for the server apply.
 
-##### `--tls-cert`, `--tls-key`:
-Authenticate to a server using a specific certificate. This will be required if server uses `--listener-ca` for certificate
-validation. 
-The provided certificate must have been generated using the same CA. 
+##### `--tls-cert`, `--tls-key`, `--tls-ca`:
+`--tls-cert` and `--tls-key` authenticate to a server using a specific client certificate. This will be required if the server uses `--listener-ca` for certificate validation; the provided certificate must have been generated using the same CA.
+
+`--tls-ca` specifies a CA PEM file to verify the Server's TLS certificate.
 
 ##### `--listener-cert`, `--listener-key`, `--listener-ca`:
 The same considerations as for the server apply.
