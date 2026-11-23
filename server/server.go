@@ -52,7 +52,6 @@ type server struct {
 	port                  int
 	httpVersion           bool
 	httpHealth            bool
-	httpConsoleOn         bool
 	CertificateAuthority  *scrypt.CertificateAuthority
 	customProto           string
 	commandRegistry       *CommandRegistry

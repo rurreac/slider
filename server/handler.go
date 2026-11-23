@@ -3,24 +3,15 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slider/pkg/conf"
 	"slider/pkg/listener"
 	"slider/pkg/scrypt"
 	"slider/pkg/session"
 	"slider/pkg/slog"
-	"slider/pkg/types"
 	"strings"
-
-	"github.com/creack/pty"
-	"github.com/gorilla/websocket"
-	"golang.org/x/term"
 )
 
 // buildRouter creates the HTTP router with all configured endpoints
@@ -33,39 +24,9 @@ func (s *server) buildRouter() http.Handler {
 		UrlRedirect:  s.urlRedirect,
 		HealthOn:     s.httpHealth,
 		VersionOn:    s.httpVersion,
-		ConsoleOn:    s.httpConsoleOn,
-		AuthOn:       s.authOn,
 	})
 
 	// Add server-specific routes
-
-	if s.httpConsoleOn {
-		// Authentication endpoints & Console page
-		if s.authOn {
-			mux.HandleFunc(listener.AuthPath, s.handleAuthPage)       // GET: Login page
-			mux.HandleFunc(listener.AuthLoginPath, s.handleAuthToken) // POST: JWT from fingerprint
-			mux.HandleFunc(listener.AuthLogoutPath, s.handleLogout)   // POST: Logout
-			// Console page endpoint protected by auth middleware
-			mux.Handle(listener.ConsolePath, s.authMiddleware(http.HandlerFunc(s.handleConsolePage)))
-		} else {
-			mux.Handle(listener.ConsolePath, http.HandlerFunc(s.handleConsolePage))
-		}
-
-		// WebSocket console endpoint (auth handled differently due to WebSocket constraints)
-		mux.HandleFunc(listener.ConsoleWsPath, func(w http.ResponseWriter, r *http.Request) {
-			upgradeHeader := r.Header.Get("Upgrade")
-			if strings.ToLower(upgradeHeader) == "websocket" {
-				_ = s.handleWebSocketConsole(w, r)
-				return
-			}
-			// If path matches but not a WebSocket request, return 400 instead of 404
-			s.DebugWith("Received non-WebSocket request to console endpoint",
-				slog.F("remote_addr", r.RemoteAddr),
-				slog.F("headers", r.Header))
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte("This endpoint requires a WebSocket connection."))
-		})
-	}
 
 	// Operator (administration) endpoint: only exposed when the server is a
 	// hub (headless mode). Operators reach it on a dedicated URL.
@@ -268,234 +229,4 @@ func (s *server) newConnector(targetUrl *url.URL, notifier chan error, certID in
 
 	// Standard listener connection: we act as SSH server
 	s.NewSSHServer(biSession)
-}
-
-// handleWebSocketConsole upgrades HTTP to WebSocket and bridges to a PTY console
-func (s *server) handleWebSocketConsole(w http.ResponseWriter, r *http.Request) error {
-	if s.authOn {
-		// Extract token from cookie or query parameter
-		token := extractTokenFromRequest(r)
-		if token == "" {
-			token = r.URL.Query().Get("token")
-		}
-
-		if token == "" {
-			s.DebugWith("WebSocket connection rejected: missing token",
-				slog.F("remote_addr", r.RemoteAddr))
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte("Missing authentication token"))
-			return fmt.Errorf("missing token")
-		}
-
-		// Try to validate as JWT first, fall back to fingerprint for backward compatibility
-		fingerprint, certID, err := s.validateToken(token)
-		if err != nil {
-			s.DebugWith("WebSocket connection rejected: invalid token",
-				slog.F("remote_addr", r.RemoteAddr),
-				slog.F("err", err))
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte("Invalid or expired token"))
-			return err
-		}
-
-		s.DebugWith("WebSocket console authenticated",
-			slog.F("remote_addr", r.RemoteAddr),
-			slog.F("fingerprint", fingerprint),
-			slog.F("cert_id", certID))
-	}
-
-	upgrader := listener.DefaultWebSocketUpgrader
-	upgrader.CheckOrigin = func(r *http.Request) bool {
-		return true // Allow all origins
-	}
-
-	wsConn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		s.ErrorWith("Failed to upgrade client",
-			slog.F("remote_addr", r.RemoteAddr),
-			slog.F("err", err))
-		return err
-	}
-	defer func() { _ = wsConn.Close() }()
-
-	s.DebugWith(
-		"Upgraded client HTTP connection to WebSocket.",
-		slog.F("remote_addr", r.RemoteAddr),
-	)
-
-	// Create a pseudo-terminal pair
-	ptyMaster, ptyTTY, err := pty.Open()
-	if err != nil {
-		s.ErrorWith("Failed to open PTY",
-			slog.F("remote_addr", r.RemoteAddr),
-			slog.F("err", err))
-		return err
-	}
-	defer func() { _ = ptyMaster.Close() }()
-	defer func() { _ = ptyTTY.Close() }()
-
-	// Set PTY size (default 80x24)
-	if err := pty.Setsize(ptyMaster, &pty.Winsize{
-		Rows: 24,
-		Cols: 80,
-	}); err != nil {
-		_ = wsConn.WriteMessage(websocket.TextMessage, []byte("Failed to set PTY size"))
-		s.ErrorWith("Failed to set PTY size",
-			slog.F("remote_addr", r.RemoteAddr),
-			slog.F("err", err))
-		return err
-	}
-
-	// Setup Console
-	webTermHistory := session.DefaultHistory
-	webConsole, err := s.newWebConsole(ptyTTY, webTermHistory)
-	if err != nil {
-		s.ErrorWith("Failed to create WebConsole",
-			slog.F("remote_addr", r.RemoteAddr),
-			slog.F("err", err))
-		return err
-	}
-	// Channel to signal goroutine shutdown
-	done := make(chan struct{})
-	defer close(done)
-
-	// Goroutine: WebSocket → PTY (user input)
-	go func() {
-		defer func() { _ = ptyMaster.Close() }()
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				msgType, msg, err := wsConn.ReadMessage()
-				if err != nil {
-					return
-				}
-
-				if msgType == websocket.TextMessage {
-					// Check for resize message
-					if strings.HasPrefix(string(msg), "{\"type\":\"resize\"") {
-						var resizeMsg struct {
-							Type string `json:"type"`
-							Cols uint16 `json:"cols"`
-							Rows uint16 `json:"rows"`
-						}
-						if err := json.Unmarshal(msg, &resizeMsg); err == nil {
-							_ = pty.Setsize(ptyMaster, &pty.Winsize{
-								Rows: resizeMsg.Rows,
-								Cols: resizeMsg.Cols,
-							})
-							_ = webConsole.Term.SetSize(int(resizeMsg.Cols), int(resizeMsg.Rows))
-
-							_ = webConsole.Term.SetSize(int(resizeMsg.Cols), int(resizeMsg.Rows))
-
-							// Propagate resize to the active command in this console
-							if webConsole.ResizeChan != nil {
-								select {
-								case webConsole.ResizeChan <- types.TermDimensions{Width: uint32(resizeMsg.Cols), Height: uint32(resizeMsg.Rows)}:
-								default:
-									// Channel full, skip
-								}
-							}
-						}
-						continue
-					}
-				}
-
-				// Write user input to PTY
-				if _, err := ptyMaster.Write(msg); err != nil {
-					return
-				}
-			}
-		}
-	}()
-
-	// Goroutine: PTY → WebSocket (console output)
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				n, err := ptyMaster.Read(buf)
-				if err != nil {
-					return
-				}
-
-				if err := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); err != nil {
-					return
-				}
-			}
-		}
-	}()
-
-	// Display banner once the bridge is ready
-	s.consoleBanner(webConsole)
-
-	// Main goroutine: Console command loop
-	for {
-		line, err := webConsole.Term.ReadLine()
-		if err != nil {
-			if err != io.EOF {
-				webConsole.PrintError("Failed to read input: %s", err)
-			}
-			if webConsole, err = s.newWebConsole(ptyTTY, webTermHistory); err != nil {
-				webConsole.PrintError("Failed to create new terminal: %s", err)
-			}
-			_, _ = webConsole.Term.Write([]byte("\r\n"))
-			continue
-		}
-
-		// Parse command
-		parts := strings.Fields(line)
-		if len(parts) == 0 {
-			continue
-		}
-
-		command := strings.ToLower(parts[0])
-		args := parts[1:]
-
-		// Create execution context
-		ctx := &ExecutionContext{
-			server:  s,
-			session: nil, // No session for web console
-			ui:      webConsole,
-		}
-
-		// Execute command
-		if err := s.commandRegistry.Execute(ctx, command, args); err != nil {
-			if errors.Is(err, ErrExitConsole) {
-				webConsole.PrintlnGreyOut("Disconnecting...")
-				return nil
-			}
-			s.ErrorWith("Failed to execute command", slog.F("command", command), slog.F("args", args), slog.F("err", err))
-			webConsole.PrintError("Error: %v", err)
-		}
-
-		// Reset prompt
-		webConsole.Term.SetPrompt(getPrompt())
-	}
-}
-
-func (s *server) newWebConsole(ptyTTY *os.File, history *session.CustomHistory) (*Console, error) {
-	if _, err := term.MakeRaw(int(ptyTTY.Fd())); err != nil {
-		return nil, err
-	}
-	webConsole := &Console{
-		Term:       term.NewTerminal(ptyTTY, getPrompt()),
-		ReadWriter: ptyTTY,
-		History:    history,
-		ResizeChan: make(chan types.TermDimensions, 10),
-	}
-
-	// Initialize command registry if needed
-	if s.commandRegistry == nil {
-		s.initRegistry()
-	}
-
-	// Set auto complete
-	webConsole.setConsoleAutoComplete(s.commandRegistry, s.serverInterpreter)
-
-	return webConsole, nil
 }

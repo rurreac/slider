@@ -101,7 +101,6 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 		jsonLog        bool
 		callerLog      bool
 		headless       bool
-		httpConsole    bool
 		registry       bool
 		registryPath   string
 		registryExpiry time.Duration
@@ -146,7 +145,6 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 				JsonLog:        jsonLog,
 				CallerLog:      callerLog,
 				Headless:       headless,
-				HttpConsole:    httpConsole,
 				Registry:       registry,
 				RegistryPath:   registryPath,
 				RegistryExpiry: registryExpiry,
@@ -175,7 +173,6 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 	cmd.Flags().StringVar(&listenerCert, "listener-cert", "", "Certificate for SSL listener")
 	cmd.Flags().StringVar(&listenerKey, "listener-key", "", "Key for SSL listener")
 	cmd.Flags().StringVar(&listenerCA, "listener-ca", "", "CA for verifying client certificates")
-	cmd.Flags().BoolVar(&httpConsole, "http-console", false, "Enables /console HTTP endpoint")
 	cmd.Flags().StringVar(&registryPath, "registry-path", "", "Path for reading and/or storing the host registry")
 	cmd.Flags().DurationVar(&registryExpiry, "registry-expiry", registryDefaultExpiry, "Prune hosts not seen within this duration (0 disables)")
 	cmd.Flags().BoolVar(&jsonLog, "json-log", false, "Enables JSON formatted logging")
@@ -188,7 +185,7 @@ func newServerCommand(use, short, long string, hub bool) *cobra.Command {
 		cmd.Flags().BoolVar(&colorless, "colorless", false, "Disables logging colors")
 		cmd.Flags().BoolVar(&auth, "auth", false, "Requires authentication throughout the server")
 		cmd.Flags().BoolVar(&caStore, "ca-store", false, "Store Server JSON with key and CA for later use")
-		cmd.Flags().BoolVar(&headless, "headless", false, "Disables the internal console (CTR^C) and enables the Websocket Console")
+		cmd.Flags().BoolVar(&headless, "headless", false, "Disables the internal console (CTR^C) and enables the Operator Websocket")
 		cmd.Flags().BoolVar(&registry, "registry", false, "Tracks connected Clients in a persisted host registry")
 	}
 

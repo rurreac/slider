@@ -67,9 +67,8 @@ Flags:
       --caller-log                  Display caller information in logs
       --certs string                Path of a valid slider-certs json file
       --colorless                   Disables logging colors
-      --headless                    Disables the internal console (CTR^C) and enables the Websocket Console
+      --headless                    Disables the internal console (CTR^C) and enables the Operator Websocket
   -h, --help                        help for server
-      --http-console                Enables /console HTTP endpoint
       --http-health                 Enables /health HTTP path
       --http-redirect string        Redirects incoming HTTP to given URL
       --http-server-header string   Sets a server header value
@@ -118,7 +117,7 @@ Local address to bind to. By default, Slider binds to all local addresses
 ##### `--auth` and `--certs`:
 By default, Slider Clients do not require any authentication to connect to Server.
 
-* `--auth`: Requires key authentication to all Clients. If `--http-console` is enabled, the web console will require fingerprint authentication.
+* `--auth`: Requires key authentication to all Clients.
 * `--certs`: Is an optional parameter, holding the path of a Certificate Jar file. This flag requires authentication to be enabled.
 
 When `--auth` is passed, a few things will and may happen:
@@ -190,14 +189,8 @@ A redirect parameter must be at least a URL with a valid scheme and host (`http[
 
 HTTP connections to the root path `/` will be redirected to the given URL, while the rest of the connections will proceed as usual.
 
-##### `--http-console`:
-Disabled by default. If enabled, it will serve the Slider Server Console at `/console` using xterm.js which connects to the Websocket Console. 
-If `--auth` is enabled then authentication will be required to access the Websocket Console. 
-In order to avoid sending credentials in plain text, enabling authentication also requires the server using TLS, otherwise it will refuse to start.
-If `--http-template` and `--http-redirect` are not provided, then the root path will redirect you to the authentication page (if `auth` is enabled) or directly to the console (if `auth` is disabled).
-
 ##### `--headless`:
-Disabled by default. If enabled, it will disable the internal Console (accessed by CTR^C) and enable the Websocket Console.
+Disabled by default. If enabled, it will disable the internal Console (accessed by CTR^C) and enable the Operator Websocket (`/operator/ws`).
 
 ##### `--verbose`:
 Choose the log level verbosity between debug, info, warn and error. When verbosity is set to `off` only non labeled and
@@ -761,54 +754,6 @@ The same considerations as for the server apply.
 
 ##### `--listener-cert`, `--listener-key`, `--listener-ca`:
 The same considerations as for the server apply.
-
-
-## Hook
-
-```
-Connects to a Slider Server's web console endpoint (/console/ws)
-and provides access to a remote slider console through your local terminal.
-
-Usage:
-  slider hook [flags] <server_url>
-
-Flags:
-      --ca string            CA certificate for server verification
-      --client-cert string   Client certificate for mTLS
-      --client-key string    Client private key for mTLS
-      --fingerprint string   Certificate fingerprint for authentication
-  -h, --help                 help for hook
-      --server-name string   Server name for TLS verification
-```
-
-The `hook` command provides a way to connect to a Slider Server's web console directly from your local terminal, without needing a web browser. This might be useful if:
-* Accessing the server console from remote environments without a graphical interface
-* Automating console interactions through scripts
-* Connecting to servers in headless mode
-
-### Hook Flags Overview
-
-##### `--fingerprint`:
-When the server has authentication enabled (`--auth`), you must provide a valid certificate fingerprint to authenticate. The hook command will:
-1. Exchange the fingerprint for a JWT token via the `/auth/token` endpoint
-2. Use the JWT token to authenticate the WebSocket connection to `/console/ws`
-
-This flag is required when connecting to servers with `--auth` enabled.
-
-##### `--client-cert` and `--client-key`:
-When connecting to a server that uses TLS with client certificate verification (`--listener-ca`), you must provide a valid client certificate and private key. These must be signed by the same CA that the server trusts.
-
-These flags are mutually required - if you provide one, you must provide the other.
-
-##### `--ca`:
-Specifies a CA certificate to verify the server's TLS certificate. Consider using this flag if:
-* The server uses a self-signed certificate
-* You want to verify the server's identity against a specific CA
-
-When using this flag, you should also provide `--server-name` to specify the expected server name.
-
-##### `--server-name`:
-Specifies the server name for TLS verification. This is used in combination with `--ca` to verify that the server's certificate matches the expected server name.
 
 
 ## Cert

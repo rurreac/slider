@@ -45,7 +45,6 @@ type Config struct {
 	JsonLog        bool
 	CallerLog      bool
 	Headless       bool
-	HttpConsole    bool
 	Registry       bool          // Enables the persisted host registry (hub mode)
 	RegistryPath   string        // Path for reading and/or storing the host registry
 	RegistryExpiry time.Duration // Prune offline hosts not seen within this window (0 disables)
@@ -105,7 +104,6 @@ func RunServer(cfg *Config) {
 		serverHeader:      cfg.ServerHeader,
 		httpVersion:       cfg.HttpVersion,
 		httpHealth:        cfg.HttpHealth,
-		httpConsoleOn:     cfg.HttpConsole,
 		customProto:       cfg.CustomProto,
 		serverInterpreter: i,
 	}
@@ -126,9 +124,6 @@ func RunServer(cfg *Config) {
 			s.Fatalf("Wrong template: %s", tErr)
 		}
 		s.templatePath = cfg.TemplatePath
-	} else {
-		// Default to ./templates directory
-		s.templatePath = "templates"
 	}
 
 	s.statusCode = cfg.StatusCode
@@ -260,10 +255,6 @@ func RunServer(cfg *Config) {
 				s.FatalWith("CA file is empty", slog.F("ca", cfg.ListenerCA), slog.F("err", rfErr))
 			}
 			tlsConfig = scrypt.GetTLSClientVerifiedConfig(caPem)
-		}
-	} else {
-		if s.authOn && s.httpConsoleOn {
-			s.Fatalf("HTTP Console with authentication requires TLS")
 		}
 	}
 
