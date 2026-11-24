@@ -841,19 +841,9 @@ func (c *Controller) Hubs() []HubSummary {
 	}
 	c.mu.RUnlock()
 
-	out := make([]HubSummary, 0, len(entries)+1)
+	out := make([]HubSummary, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, c.summaryFor(e))
-	}
-	if c.ssh != nil {
-		if sshHosts := c.ssh.List(); len(sshHosts) > 0 {
-			out = append(out, HubSummary{
-				Handle:       sshHubHandle,
-				URL:          "ssh",
-				Host:         operator.HostInfo{Hostname: "Direct SSH"},
-				SessionCount: len(sshHosts),
-			})
-		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Handle < out[j].Handle })
 	return out
