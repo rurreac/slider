@@ -21,18 +21,32 @@ import (
 // cursor position: there is nothing to inherit in a fresh terminal, and with
 // that flag conhost shows nothing until the terminal answers a position
 // query.
-func startLocalShell(cols, rows uint32, _ string, extraEnv []string) (*localShell, error) {
+func startLocalShell(cols, rows uint32, cwd string, extraEnv []string) (*localShell, error) {
 	sh, args := windowsShell()
 	cmd := exec.Command(sh, args...)
 	env := prependCtlBinDir(append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Slider"))
 	env = append(env, extraEnv...)
 	cmd.Env = env
+	if cwd != "" {
+		if info, err := os.Stat(cwd); err == nil && info.IsDir() {
+			cmd.Dir = cwd
+		}
+	}
+	if cmd.Dir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cmd.Dir = home
+		}
+	}
 	cleanup, _, _ := interpreter.ApplyShellIntegration(cmd, sh)
 	parts := make([]string, 0, len(cmd.Args))
 	for _, a := range cmd.Args {
 		parts = append(parts, syscall.EscapeArg(a))
 	}
-	p, err := conpty.StartConPty(strings.Join(parts, " "), int(cols), int(rows), cmd.Env)
+	var opts []conpty.ConPtyOption
+	if cmd.Dir != "" {
+		opts = append(opts, conpty.WithWorkDir(cmd.Dir))
+	}
+	p, err := conpty.StartConPty(strings.Join(parts, " "), int(cols), int(rows), cmd.Env, opts...)
 	if err != nil {
 		if cleanup != nil {
 			cleanup()
