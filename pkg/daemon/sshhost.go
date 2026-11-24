@@ -503,8 +503,12 @@ func (m *SSHManager) TrustHostKey(addr, authorizedKey string) error {
 }
 
 func (m *SSHManager) effectiveAgentSocket(hostOverride string) string {
-	if hostOverride != "" {
-		return expandTilde(hostOverride)
+	ov := strings.TrimSpace(hostOverride)
+	if strings.EqualFold(ov, "none") {
+		return ""
+	}
+	if ov != "" {
+		return expandTilde(ov)
 	}
 	mode, custom := "auto", ""
 	if m.getAgentConf != nil {
