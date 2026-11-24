@@ -27,8 +27,11 @@ const (
 	BytesPerMB = 1024 * 1024
 	BytesPerGB = 1024 * 1024 * 1024
 
-	// SFTPBufferSize is the buffer size for SFTP file transfers (32KB)
-	SFTPBufferSize = 32 * 1024
+	// SFTPBufferSize is the buffer size for SFTP file transfers (256KB)
+	SFTPBufferSize = 256 * 1024
+
+	// SFTPMaxConcurrentRequests is the max number of concurrent pipelined SFTP requests per file
+	SFTPMaxConcurrentRequests = 64
 
 	// DefaultHistorySize is the default maximum size for command history
 	DefaultHistorySize = 100

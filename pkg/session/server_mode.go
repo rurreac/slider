@@ -285,7 +285,13 @@ func (s *BidirectionalSession) NewSftpClient() (*sftp.Client, error) {
 
 	s.logger.DebugWith("Initializing SFTP client",
 		slog.F("session_id", s.sessionID))
-	client, err := sftp.NewClientPipe(sftpChan, sftpChan)
+	client, err := sftp.NewClientPipe(
+		sftpChan,
+		sftpChan,
+		sftp.UseConcurrentReads(true),
+		sftp.UseConcurrentWrites(true),
+		sftp.MaxConcurrentRequestsPerFile(conf.SFTPMaxConcurrentRequests),
+	)
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("failed to create SFTP client: %v", err)

@@ -11,6 +11,7 @@ import (
 	"slider/pkg/session"
 	"slider/pkg/spath"
 	"strings"
+	"sync"
 
 	"github.com/pkg/sftp"
 )
@@ -245,58 +246,126 @@ func (ctx *SftpCommandContext) walkRemoteDir(remotePath, relPath string, callbac
 	return nil
 }
 
-// copyFileWithProgress copies a file from src to dst with progress reporting
+type transferProgress struct {
+	mu             sync.Mutex
+	operation      string
+	totalSize      int64
+	ui             UserInterface
+	written        int64
+	lastReportedMB int64
+}
+
+func newTransferProgress(operation string, totalSize int64, ui UserInterface) *transferProgress {
+	return &transferProgress{
+		operation:      operation,
+		totalSize:      totalSize,
+		ui:             ui,
+		lastReportedMB: -1,
+	}
+}
+
+func (tp *transferProgress) add(n int) {
+	if n <= 0 {
+		return
+	}
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+
+	tp.written += int64(n)
+	var eraseLine string
+	if tp.lastReportedMB != -1 {
+		eraseLine = escseq.CursorEraseLine()
+	}
+
+	// Report progress every 1MB or at completion
+	currentMB := tp.written / conf.BytesPerMB
+	if currentMB != tp.lastReportedMB || tp.written == tp.totalSize {
+		tp.lastReportedMB = currentMB
+		progress := 100.0
+		if tp.totalSize > 0 {
+			progress = float64(tp.written) / float64(tp.totalSize) * 100
+		}
+		tp.ui.Printf("%s%s: %.1f%% (%.2f MB / %.2f MB)", eraseLine, tp.operation, progress, float64(tp.written)/conf.BytesPerMB, float64(tp.totalSize)/conf.BytesPerMB)
+	}
+}
+
+func (tp *transferProgress) finishIfEmpty() {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	if tp.totalSize == 0 && tp.lastReportedMB == -1 {
+		tp.ui.Printf("%s: 100.0%% (0.00 MB / 0.00 MB)", tp.operation)
+	}
+}
+
+type progressWriter struct {
+	dst io.Writer
+	tp  *transferProgress
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	nw, err := pw.dst.Write(p)
+	if nw > 0 {
+		pw.tp.add(nw)
+	}
+	return nw, err
+}
+
+type progressReader struct {
+	src io.Reader
+	tp  *transferProgress
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	nr, err := pr.src.Read(p)
+	if nr > 0 {
+		pr.tp.add(nr)
+	}
+	return nr, err
+}
+
+// sizedProgressReader exposes Size() so pkg/sftp's File.ReadFrom enables
+// concurrent write pipelining when totalSize is known.
+type sizedProgressReader struct {
+	*progressReader
+	size int64
+}
+
+func (spr *sizedProgressReader) Size() int64 { return spr.size }
+
+// copyFileWithProgress copies a file from src to dst with progress reporting.
+// When either endpoint is an *sftp.File, it delegates to WriteTo / ReadFrom so
+// pkg/sftp can pipeline concurrent SFTP requests over high-latency links.
 func (ctx *SftpCommandContext) copyFileWithProgress(src io.Reader, dst io.Writer, totalSize int64, operation string, ui UserInterface) (int64, error) {
-	buffer := make([]byte, conf.SFTPBufferSize)
-	var written int64
-	var lastReportedMB int64 = -1
+	tp := newTransferProgress(operation, totalSize, ui)
 
-	for {
-		nr, er := src.Read(buffer)
-		if nr > 0 {
-			nw, ew := dst.Write(buffer[0:nr])
-			if nw < 0 || nr < nw {
-				nw = 0
-				if ew == nil {
-					ew = fmt.Errorf("invalid write result")
-				}
-			}
-			written += int64(nw)
-			if ew != nil {
-				return written, ew
-			}
-			if nr != nw {
-				return written, io.ErrShortWrite
-			}
-
-			// Clear previous progress line
-			var eraseLine string
-			if lastReportedMB != -1 {
-				eraseLine = escseq.CursorEraseLine()
-			}
-
-			// Report progress every 1MB or at completion
-			currentMB := written / 1048576
-			if currentMB != lastReportedMB || written == totalSize {
-				lastReportedMB = currentMB
-				progress := 100.0
-				if totalSize > 0 {
-					progress = float64(written) / float64(totalSize) * 100
-				}
-				ui.Printf("%s%s: %.1f%% (%.2f MB / %.2f MB)", eraseLine, operation, progress, float64(written)/conf.BytesPerMB, float64(totalSize)/conf.BytesPerMB)
-			}
+	var (
+		written int64
+		err     error
+	)
+	switch {
+	case isSftpFile(src):
+		written, err = src.(*sftp.File).WriteTo(&progressWriter{dst: dst, tp: tp})
+	case isSftpFile(dst):
+		pr := &progressReader{src: src, tp: tp}
+		if totalSize > 0 {
+			written, err = dst.(*sftp.File).ReadFrom(&sizedProgressReader{progressReader: pr, size: totalSize})
+		} else {
+			written, err = dst.(*sftp.File).ReadFrom(pr)
 		}
-		if er != nil {
-			if er != io.EOF {
-				return written, er
-			}
-			break
-		}
+	default:
+		buf := make([]byte, conf.SFTPBufferSize)
+		written, err = io.CopyBuffer(&progressWriter{dst: dst, tp: tp}, src, buf)
 	}
-	if totalSize == 0 && lastReportedMB == -1 {
-		ui.Printf("%s: 100.0%% (0.00 MB / 0.00 MB)", operation)
+	if err != nil {
+		return written, err
 	}
+	tp.finishIfEmpty()
 	return written, nil
+}
+
+func isSftpFile(v any) bool {
+	_, ok := v.(*sftp.File)
+	return ok
 }
 
 // walkLocalDir walks a local directory recursively and calls the callback for each entry

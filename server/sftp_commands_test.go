@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slider/pkg/conf"
 	"slider/pkg/escseq"
 	"slider/pkg/interpreter"
 	"strings"
@@ -52,7 +53,13 @@ func newPipeSftpClient(t *testing.T) *sftp.Client {
 		_ = srvW.Close()
 	}()
 
-	cli, err := sftp.NewClientPipe(cliR, cliW)
+	cli, err := sftp.NewClientPipe(
+		cliR,
+		cliW,
+		sftp.UseConcurrentReads(true),
+		sftp.UseConcurrentWrites(true),
+		sftp.MaxConcurrentRequestsPerFile(conf.SFTPMaxConcurrentRequests),
+	)
 	if err != nil {
 		_ = srv.Close()
 		t.Fatalf("sftp.NewClientPipe: %v", err)
@@ -321,5 +328,64 @@ func TestSftpStatCommand(t *testing.T) {
 	out := ui.buf.String()
 	if !strings.Contains(out, "Name:") || !strings.Contains(out, "sample.txt") {
 		t.Fatalf("unexpected stat output: %q", out)
+	}
+}
+
+func TestCopyFileWithProgressSftpPipelinedRoundTrip(t *testing.T) {
+	cli := newPipeSftpClient(t)
+	root := t.TempDir()
+	remotePath := filepath.Join(root, "pipelined.bin")
+
+	// Build a deterministic >1 MiB payload to exercise multi-packet concurrent SFTP ReadFrom/WriteTo.
+	const payloadSize = 1500 * 1024
+	payload := make([]byte, payloadSize)
+	for i := range payload {
+		payload[i] = byte((i*31 + 17) & 0xff)
+	}
+
+	ctx := &SftpCommandContext{sftpCli: cli}
+
+	// Upload via *sftp.File.ReadFrom with sizedProgressReader.
+	rWrite, err := cli.Create(remotePath)
+	if err != nil {
+		t.Fatalf("cli.Create: %v", err)
+	}
+	upUI := &captureUI{}
+	upBytes, err := ctx.copyFileWithProgress(bytes.NewReader(payload), rWrite, int64(len(payload)), "Upload", upUI)
+	if err != nil {
+		_ = rWrite.Close()
+		t.Fatalf("pipelined upload failed: %v", err)
+	}
+	if err := rWrite.Close(); err != nil {
+		t.Fatalf("rWrite.Close: %v", err)
+	}
+	if upBytes != payloadSize {
+		t.Fatalf("uploaded %d bytes, want %d", upBytes, payloadSize)
+	}
+	if !strings.Contains(upUI.buf.String(), "100.0%") {
+		t.Fatalf("expected 100.0%% in upload progress, got %q", upUI.buf.String())
+	}
+
+	// Download via *sftp.File.WriteTo with progressWriter.
+	rRead, err := cli.Open(remotePath)
+	if err != nil {
+		t.Fatalf("cli.Open: %v", err)
+	}
+	defer func() { _ = rRead.Close() }()
+
+	var downloaded bytes.Buffer
+	downUI := &captureUI{}
+	downBytes, err := ctx.copyFileWithProgress(rRead, &downloaded, int64(len(payload)), "Download", downUI)
+	if err != nil {
+		t.Fatalf("pipelined download failed: %v", err)
+	}
+	if downBytes != payloadSize {
+		t.Fatalf("downloaded %d bytes, want %d", downBytes, payloadSize)
+	}
+	if !bytes.Equal(downloaded.Bytes(), payload) {
+		t.Fatalf("downloaded payload mismatch")
+	}
+	if !strings.Contains(downUI.buf.String(), "100.0%") {
+		t.Fatalf("expected 100.0%% in download progress, got %q", downUI.buf.String())
 	}
 }
