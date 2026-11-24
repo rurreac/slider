@@ -13,21 +13,196 @@ import (
 	"time"
 )
 
+// DefaultLogBuffSize is the default maximum capacity (2 MiB) of a LogBuff ring buffer.
+const DefaultLogBuffSize = 2 * 1024 * 1024
+
+// LogBuff is a concurrency-safe bounded ring buffer used to hold deferred log
+// output while the interactive console is active.
 type LogBuff struct {
-	io.Writer        // Writer to save log in a buffer
-	io.Reader        // Reader to print buffer to stdout
-	buff      []byte // Hold the logs while not using stdout
+	mu      sync.Mutex
+	buf     []byte
+	maxSize int
+	start   int
+	size    int
+	dropped int64
+}
+
+// NewLogBuff creates a bounded LogBuff with the given maximum byte capacity.
+// If maxSize <= 0, DefaultLogBuffSize is used.
+func NewLogBuff(maxSize int) *LogBuff {
+	if maxSize <= 0 {
+		maxSize = DefaultLogBuffSize
+	}
+	return &LogBuff{
+		maxSize: maxSize,
+	}
+}
+
+func (lb *LogBuff) copyOrderedLocked(dst []byte) int {
+	n := lb.size
+	if len(dst) < n {
+		n = len(dst)
+	}
+	if n == 0 {
+		return 0
+	}
+	if lb.start+n <= len(lb.buf) {
+		return copy(dst, lb.buf[lb.start:lb.start+n])
+	}
+	first := copy(dst, lb.buf[lb.start:])
+	second := copy(dst[first:], lb.buf[:n-first])
+	return first + second
+}
+
+// Write appends p to the ring buffer, overwriting the oldest bytes if the
+// buffer exceeds its configured capacity.
+func (lb *LogBuff) Write(p []byte) (int, error) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if lb.maxSize <= 0 {
+		lb.maxSize = DefaultLogBuffSize
+	}
+
+	// If the single write is at least as large as the entire buffer, keep only
+	// the trailing maxSize bytes.
+	if len(p) >= lb.maxSize {
+		lb.dropped += int64(lb.size + len(p) - lb.maxSize)
+		if len(lb.buf) < lb.maxSize {
+			lb.buf = make([]byte, lb.maxSize)
+		}
+		copy(lb.buf, p[len(p)-lb.maxSize:])
+		lb.start = 0
+		lb.size = lb.maxSize
+		return len(p), nil
+	}
+
+	// Fits without overflowing maxSize.
+	if lb.size+len(p) <= lb.maxSize {
+		if len(lb.buf) < lb.maxSize {
+			needed := lb.size + len(p)
+			if lb.start == 0 && needed <= len(lb.buf) {
+				copy(lb.buf[lb.size:], p)
+				lb.size = needed
+				return len(p), nil
+			}
+			newLen := len(lb.buf) * 2
+			if newLen < needed {
+				newLen = needed
+			}
+			if newLen > lb.maxSize {
+				newLen = lb.maxSize
+			}
+			newBuf := make([]byte, newLen)
+			lb.copyOrderedLocked(newBuf)
+			copy(newBuf[lb.size:], p)
+			lb.buf = newBuf
+			lb.start = 0
+			lb.size = needed
+			return len(p), nil
+		}
+
+		writePos := (lb.start + lb.size) % lb.maxSize
+		first := copy(lb.buf[writePos:], p)
+		if first < len(p) {
+			copy(lb.buf[0:], p[first:])
+		}
+		lb.size += len(p)
+		return len(p), nil
+	}
+
+	// Overflows maxSize: promote backing slice to full ring capacity and wrap.
+	if len(lb.buf) < lb.maxSize {
+		newBuf := make([]byte, lb.maxSize)
+		lb.copyOrderedLocked(newBuf)
+		lb.buf = newBuf
+		lb.start = 0
+	}
+
+	writePos := (lb.start + lb.size) % lb.maxSize
+	first := copy(lb.buf[writePos:], p)
+	if first < len(p) {
+		copy(lb.buf[0:], p[first:])
+	}
+	overflow := lb.size + len(p) - lb.maxSize
+	lb.start = (lb.start + overflow) % lb.maxSize
+	lb.size = lb.maxSize
+	lb.dropped += int64(overflow)
+	return len(p), nil
+}
+
+// Read drains up to len(p) bytes from the buffer in FIFO order.
+func (lb *LogBuff) Read(p []byte) (int, error) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	if lb.size == 0 {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	n := lb.copyOrderedLocked(p)
+	lb.start = (lb.start + n) % len(lb.buf)
+	lb.size -= n
+	if lb.size == 0 {
+		lb.start = 0
+	}
+	return n, nil
+}
+
+// Drain atomically returns all buffered bytes in FIFO order and resets the
+// buffer, releasing its backing slice.
+func (lb *LogBuff) Drain() []byte {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	if lb.size == 0 {
+		return nil
+	}
+	out := make([]byte, lb.size)
+	lb.copyOrderedLocked(out)
+	lb.start = 0
+	lb.size = 0
+	lb.dropped = 0
+	lb.buf = nil
+	return out
+}
+
+// Len returns the number of unread bytes currently stored in the buffer.
+func (lb *LogBuff) Len() int {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.size
+}
+
+// Dropped returns the number of bytes evicted due to ring buffer overflow since
+// the last Drain.
+func (lb *LogBuff) Dropped() int64 {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.dropped
 }
 
 type Logger struct {
-	logLevel int
-	logger   *log.Logger
-	logBuff  *LogBuff
-	sync.Mutex
-	colorOn  bool
-	callerOn bool
-	jsonOn   bool
-	prefix   string
+	mu         sync.RWMutex
+	logLevel   int
+	logger     *log.Logger
+	logBuff    *LogBuff
+	out        io.Writer
+	colorOn    bool
+	callerOn   bool
+	jsonOn     bool
+	prefix     string
+	labelDebug string
+	labelInfo  string
+	labelWarn  string
+	labelError string
+	labelFatal string
 }
 
 const (
@@ -38,37 +213,28 @@ const (
 	disabled = 9
 )
 
-var (
-	DEBU = "DEBU"
-	INFO = "INFO"
-	WARN = "WARN"
-	ERRO = "ERRO"
-	FATA = "FATA"
+const (
+	tagPlain = iota
+	tagDebug
+	tagInfo
+	tagWarn
+	tagError
+	tagFatal
 )
 
-func (lb *LogBuff) Write(p []byte) (int, error) {
-	lb.buff = append(lb.buff, p...)
-	return len(p), nil
-}
-
-func (lb *LogBuff) Read(p []byte) (int, error) {
-	return len(p), nil
-}
-
 func NewLogger(prefix string) *Logger {
-	// TODO: logBuff buff could be buffered and writes to buffer controlled according to its size
-	lb := &LogBuff{
-		buff: make([]byte, 0),
-	}
+	lb := NewLogBuff(DefaultLogBuffSize)
 	l := &Logger{
 		logLevel: lvlInfo,
 		logger:   log.New(os.Stdout, prefix, log.LstdFlags|log.Lmsgprefix),
 		logBuff:  lb,
+		out:      os.Stdout,
 		colorOn:  false,
 		callerOn: false,
 		jsonOn:   false,
 		prefix:   prefix,
 	}
+	l.setColorLocked(false)
 	return l
 }
 
@@ -76,26 +242,46 @@ func NewDummyLog() *log.Logger {
 	return log.New(io.Discard, "", 0)
 }
 
-func (l *Logger) WithColors(colorOn bool) {
-	// Log Level
-	l.Lock()
-	defer l.Unlock()
+func (l *Logger) setColorLocked(colorOn bool) {
 	l.colorOn = colorOn
-	DEBU = colorDebug(colorOn)
-	INFO = colorInfo(colorOn)
-	WARN = colorWarn(colorOn)
-	ERRO = colorError(colorOn)
-	FATA = colorFatal(colorOn)
+	l.labelDebug = colorDebug(colorOn)
+	l.labelInfo = colorInfo(colorOn)
+	l.labelWarn = colorWarn(colorOn)
+	l.labelError = colorError(colorOn)
+	l.labelFatal = colorFatal(colorOn)
+}
+
+func (l *Logger) labelForLocked(tag int) string {
+	switch tag {
+	case tagDebug:
+		return l.labelDebug
+	case tagInfo:
+		return l.labelInfo
+	case tagWarn:
+		return l.labelWarn
+	case tagError:
+		return l.labelError
+	case tagFatal:
+		return l.labelFatal
+	default:
+		return ""
+	}
+}
+
+func (l *Logger) WithColors(colorOn bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.setColorLocked(colorOn)
 }
 
 // WithJSON enables or disables JSON formatting for logs
 func (l *Logger) WithJSON(jsonOn bool) {
-	l.Lock()
-	defer l.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.jsonOn = jsonOn
 	if jsonOn {
 		// Disable colors when JSON is enabled
-		l.colorOn = false
+		l.setColorLocked(false)
 		// Remove timestamp and prefix from standard logger when using JSON
 		l.logger.SetFlags(0)
 		l.logger.SetPrefix("")
@@ -108,13 +294,14 @@ func (l *Logger) WithJSON(jsonOn bool) {
 
 // WithCallerInfo enables or disables automatic caller information display for all logs
 func (l *Logger) WithCallerInfo(enabled bool) {
-	l.Lock()
-	defer l.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.callerOn = enabled
 }
 
-// getCallerIfEnabled returns caller information if callerOn is true, empty string otherwise
-func (l *Logger) getCallerIfEnabled(skip int) string {
+// getCallerLocked returns caller information if callerOn is true, empty string otherwise.
+// Caller must hold l.mu (RLock or Lock).
+func (l *Logger) getCallerLocked(skip int) string {
 	if !l.callerOn {
 		return ""
 	}
@@ -133,300 +320,193 @@ func (l *Logger) getCallerIfEnabled(skip int) string {
 }
 
 func (l *Logger) LogToBuffer() {
-	l.Lock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.logger.SetOutput(l.logBuff)
-	l.Unlock()
 }
 
 func (l *Logger) LogToStdout() {
-	l.Lock()
-	l.logger.SetOutput(os.Stdout)
-	l.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.logger.SetOutput(l.out)
 }
 
 func (l *Logger) BufferOut() {
-	fmt.Printf("%s", l.logBuff.buff)
-	l.Lock()
-	l.logBuff.buff = make([]byte, 0)
-	l.Unlock()
+	data := l.logBuff.Drain()
+	if len(data) == 0 {
+		return
+	}
+	l.mu.RLock()
+	out := l.out
+	l.mu.RUnlock()
+	_, _ = out.Write(data)
+}
+
+func (l *Logger) logf(minLevel int, exactDebug bool, jsonLevel string, tag int, fatal bool, t string, args ...any) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if exactDebug {
+		if l.logLevel != lvlDebug {
+			return
+		}
+	} else if minLevel >= 0 && l.logLevel > minLevel {
+		return
+	}
+
+	caller := l.getCallerLocked(2)
+	if l.jsonOn {
+		msg := fmt.Sprintf(t, args...)
+		callerInfo := ""
+		if caller != "" {
+			callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
+		}
+		jsonMsg := l.formatAsJSONLocked(msg, jsonLevel, nil, callerInfo)
+		if fatal {
+			l.logger.Fatalln(jsonMsg)
+		}
+		l.logger.Println(jsonMsg)
+		return
+	}
+
+	if tag == tagPlain {
+		l.logger.Printf("  --  %s"+t, append([]any{caller}, args...)...)
+		return
+	}
+	label := l.labelForLocked(tag)
+	if fatal {
+		l.logger.Fatalf(" "+label+" %s"+t, append([]any{caller}, args...)...)
+	}
+	l.logger.Printf(" "+label+" %s"+t, append([]any{caller}, args...)...)
+}
+
+func (l *Logger) logWith(minLevel int, exactDebug bool, jsonLevel string, tag int, fatal bool, msg string, fields ...Field) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if exactDebug {
+		if l.logLevel != lvlDebug {
+			return
+		}
+	} else if minLevel >= 0 && l.logLevel > minLevel {
+		return
+	}
+
+	caller := l.getCallerLocked(2)
+	if l.jsonOn {
+		callerInfo := ""
+		if caller != "" {
+			callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
+		}
+		jsonMsg := l.formatAsJSONLocked(msg, jsonLevel, fields, callerInfo)
+		if fatal {
+			l.logger.Fatalln(jsonMsg)
+		}
+		l.logger.Println(jsonMsg)
+		return
+	}
+
+	fmtFields := l.formatWithFieldsLocked(msg, fields)
+	label := l.labelForLocked(tag)
+	if fatal {
+		l.logger.Fatalf(" "+label+" %s%s", caller, fmtFields)
+	}
+	l.logger.Printf(" "+label+" %s%s", caller, fmtFields)
 }
 
 func (l *Logger) Printf(t string, args ...any) {
-	caller := l.getCallerIfEnabled(1)
-	if l.jsonOn {
-		msg := fmt.Sprintf(t, args...)
-		callerInfo := ""
-		if caller != "" {
-			callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-		}
-		jsonMsg := l.formatAsJSON(msg, "", nil, callerInfo)
-		l.logger.Println(jsonMsg)
-	} else {
-		l.logger.Printf("  --  %s"+t, append([]any{caller}, args...)...)
-	}
+	l.logf(-1, false, "", tagPlain, false, t, args...)
 }
 
 func (l *Logger) Debugf(t string, args ...any) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "debug", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+DEBU+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlDebug, true, "debug", tagDebug, false, t, args...)
 }
+
 func (l *Logger) DWarnf(t string, args ...any) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "warn", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+WARN+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlDebug, true, "warn", tagWarn, false, t, args...)
 }
 
 func (l *Logger) DErrorf(t string, args ...any) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "error", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+ERRO+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlDebug, true, "error", tagError, false, t, args...)
 }
 
 func (l *Logger) Warnf(t string, args ...any) {
-	if l.logLevel <= lvlWarn {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "warn", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+WARN+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlWarn, false, "warn", tagWarn, false, t, args...)
 }
 
 func (l *Logger) Infof(t string, args ...any) {
-	if l.logLevel <= lvlInfo {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "info", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+INFO+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlInfo, false, "info", tagInfo, false, t, args...)
 }
 
 func (l *Logger) Fatalf(t string, args ...any) {
-	caller := l.getCallerIfEnabled(1)
-	if l.jsonOn {
-		msg := fmt.Sprintf(t, args...)
-		callerInfo := ""
-		if caller != "" {
-			callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-		}
-		jsonMsg := l.formatAsJSON(msg, "fatal", nil, callerInfo)
-		l.logger.Fatalln(jsonMsg)
-	}
-	l.logger.Fatalf(" "+FATA+" %s"+t, append([]any{caller}, args...)...)
-
+	l.logf(-1, false, "fatal", tagFatal, true, t, args...)
 }
 
 func (l *Logger) Errorf(t string, args ...any) {
-	if l.logLevel <= lvlError {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			msg := fmt.Sprintf(t, args...)
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "error", nil, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			l.logger.Printf(" "+ERRO+" %s"+t, append([]any{caller}, args...)...)
-		}
-	}
+	l.logf(lvlError, false, "error", tagError, false, t, args...)
 }
 
 // InfoWith logs an info message with structured fields
 func (l *Logger) InfoWith(msg string, fields ...Field) {
-	if l.logLevel <= lvlInfo {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "info", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+INFO+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlInfo, false, "info", tagInfo, false, msg, fields...)
 }
 
 // DebugWith logs a debug message with structured fields
 func (l *Logger) DebugWith(msg string, fields ...Field) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "debug", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+DEBU+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlDebug, true, "debug", tagDebug, false, msg, fields...)
 }
 
 // WarnWith logs a warning message with structured fields
 func (l *Logger) WarnWith(msg string, fields ...Field) {
-	if l.logLevel <= lvlWarn {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "warn", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+WARN+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlWarn, false, "warn", tagWarn, false, msg, fields...)
 }
 
 // ErrorWith logs an error message with structured fields
 func (l *Logger) ErrorWith(msg string, fields ...Field) {
-	if l.logLevel <= lvlError {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "error", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+ERRO+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlError, false, "error", tagError, false, msg, fields...)
 }
 
 // FatalWith logs a fatal message with structured fields, then exits
 func (l *Logger) FatalWith(msg string, fields ...Field) {
-	caller := l.getCallerIfEnabled(1)
-	if l.jsonOn {
-		callerInfo := ""
-		if caller != "" {
-			callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-		}
-		jsonMsg := l.formatAsJSON(msg, "fatal", fields, callerInfo)
-		l.logger.Fatalln(jsonMsg)
-	}
-	fmtFields := l.formatWithFields(msg, fields)
-	l.logger.Fatalf(" "+FATA+" %s%s", caller, fmtFields)
+	l.logWith(-1, false, "fatal", tagFatal, true, msg, fields...)
 }
 
 // DWarnWith logs a warning message with structured fields (debug level only)
 func (l *Logger) DWarnWith(msg string, fields ...Field) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "warn", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+WARN+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlDebug, true, "warn", tagWarn, false, msg, fields...)
 }
 
 // DErrorWith logs an error message with structured fields (debug level only)
 func (l *Logger) DErrorWith(msg string, fields ...Field) {
-	if l.logLevel == lvlDebug {
-		caller := l.getCallerIfEnabled(1)
-		if l.jsonOn {
-			callerInfo := ""
-			if caller != "" {
-				callerInfo = strings.Trim(strings.TrimSpace(caller), "<>")
-			}
-			jsonMsg := l.formatAsJSON(msg, "error", fields, callerInfo)
-			l.logger.Println(jsonMsg)
-		} else {
-			fmtFields := l.formatWithFields(msg, fields)
-			l.logger.Printf(" "+ERRO+" %s%s", caller, fmtFields)
-		}
-	}
+	l.logWith(lvlDebug, true, "error", tagError, false, msg, fields...)
 }
 
 func (l *Logger) SetLevel(verbosity string) error {
-	var err error
-	verbosity = strings.ToUpper(verbosity)
-	switch verbosity {
+	var level int
+	switch strings.ToUpper(verbosity) {
 	case "DEBUG":
-		l.logLevel = lvlDebug
+		level = lvlDebug
 	case "INFO":
-		l.logLevel = lvlInfo
+		level = lvlInfo
 	case "WARN":
-		l.logLevel = lvlWarn
+		level = lvlWarn
 	case "ERROR":
-		l.logLevel = lvlError
+		level = lvlError
 	case "OFF":
-		l.logLevel = disabled
+		level = disabled
 	default:
-		err = fmt.Errorf("expected one of [debug|info|warn|error|off]")
+		return fmt.Errorf("expected one of [debug|info|warn|error|off]")
 	}
-	return err
+	l.mu.Lock()
+	l.logLevel = level
+	l.mu.Unlock()
+	return nil
 }
 
 // IsDebug returns true if the logger is set to debug level
 func (l *Logger) IsDebug() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.logLevel == lvlDebug
 }
 
@@ -441,10 +521,11 @@ func F(key string, value any) Field {
 	return Field{Key: key, Value: value}
 }
 
-// formatWithFields formats a message with structured fields
-func (l *Logger) formatWithFields(msg string, fields []Field) string {
+// formatWithFieldsLocked formats a message with structured fields.
+// Caller must hold l.mu (RLock or Lock).
+func (l *Logger) formatWithFieldsLocked(msg string, fields []Field) string {
 	if l.jsonOn {
-		return l.formatAsJSON(msg, "", fields, "")
+		return l.formatAsJSONLocked(msg, "", fields, "")
 	}
 
 	if len(fields) == 0 {
@@ -468,8 +549,9 @@ func (l *Logger) formatWithFields(msg string, fields []Field) string {
 	return sb.String()
 }
 
-// formatAsJSON formats a log entry as JSON
-func (l *Logger) formatAsJSON(msg string, level string, fields []Field, caller string) string {
+// formatAsJSONLocked formats a log entry as JSON.
+// Caller must hold l.mu (RLock or Lock).
+func (l *Logger) formatAsJSONLocked(msg string, level string, fields []Field, caller string) string {
 	logEntry := map[string]interface{}{
 		"timestamp": time.Now().Format(time.RFC3339),
 		"scope":     l.prefix,
