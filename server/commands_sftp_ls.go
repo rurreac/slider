@@ -187,8 +187,17 @@ func (c *SftpLsCommand) formatFileName(ctx *SftpCommandContext, entry fs.FileInf
 		if lErr != nil {
 			return nameField
 		}
-		// Check if target exists
-		tI, tErr := ctx.pathStat(target, c.isRemote)
+		// Check if target exists (resolve relative symlink targets against the symlink's directory)
+		statTarget := target
+		sys := ctx.getContextSystem(c.isRemote)
+		if !spath.IsAbs(sys, target) && !(c.isRemote && strings.HasPrefix(target, "/")) {
+			if c.isRemote {
+				statTarget = spath.UnixJoin(path, target)
+			} else {
+				statTarget = spath.Join(sys, []string{path, target})
+			}
+		}
+		tI, tErr := ctx.pathStat(statTarget, c.isRemote)
 		if tErr != nil {
 			target = escseq.BlinkText(escseq.RedBoldText(target))
 		} else {

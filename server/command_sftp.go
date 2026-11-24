@@ -279,7 +279,10 @@ func (ctx *SftpCommandContext) copyFileWithProgress(src io.Reader, dst io.Writer
 			currentMB := written / 1048576
 			if currentMB != lastReportedMB || written == totalSize {
 				lastReportedMB = currentMB
-				progress := float64(written) / float64(totalSize) * 100
+				progress := 100.0
+				if totalSize > 0 {
+					progress = float64(written) / float64(totalSize) * 100
+				}
 				ui.Printf("%s%s: %.1f%% (%.2f MB / %.2f MB)", eraseLine, operation, progress, float64(written)/conf.BytesPerMB, float64(totalSize)/conf.BytesPerMB)
 			}
 		}
@@ -289,6 +292,9 @@ func (ctx *SftpCommandContext) copyFileWithProgress(src io.Reader, dst io.Writer
 			}
 			break
 		}
+	}
+	if totalSize == 0 && lastReportedMB == -1 {
+		ui.Printf("%s: 100.0%% (0.00 MB / 0.00 MB)", operation)
 	}
 	return written, nil
 }

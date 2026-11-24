@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slider/pkg/spath"
 	"text/tabwriter"
 
@@ -100,7 +99,7 @@ func (c *SftpStatCommand) Run(execCtx *ExecutionContext, args []string) error {
 	ui.PrintSuccess("File Information for: %s\n", path)
 	tw := new(tabwriter.Writer)
 	tw.Init(ui.Writer(), 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(tw, "\tName:\t%s\n", filepath.Base(path))
+	_, _ = fmt.Fprintf(tw, "\tName:\t%s\n", spath.Base(sftpCtx.RemoteSystem(), path))
 	_, _ = fmt.Fprintf(tw, "\tType:\t%s\n", fileType)
 	_, _ = fmt.Fprintf(tw, "\tSize:\t%s\n", sizeStr)
 	_, _ = fmt.Fprintf(tw, "\tPermissions:\t%s (%04o)\n", fi.Mode().String(), fi.Mode().Perm())

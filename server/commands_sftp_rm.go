@@ -59,8 +59,8 @@ func (c *SftpRmCommand) Run(execCtx *ExecutionContext, args []string) error {
 		path = spath.Join(sftpCtx.RemoteSystem(), []string{sftpCtx.GetRemoteCwd(), path})
 	}
 
-	// Check if path exists
-	fi, sErr := sftpCtx.sftpCli.Stat(path)
+	// Check if path exists without following symlinks
+	fi, sErr := sftpCtx.sftpCli.Lstat(path)
 	if sErr != nil {
 		return fmt.Errorf("file or directory not found")
 	}

@@ -269,7 +269,7 @@ func fieldsWithQuotes(input string) []string {
 	quoted := false
 	fields := strings.FieldsFunc(input, func(r rune) bool {
 		if r == '"' {
-			quoted = true
+			quoted = !quoted
 		}
 		return !quoted && r == ' '
 	})
