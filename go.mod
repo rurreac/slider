@@ -7,11 +7,11 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/gorilla/websocket v1.5.3
 	github.com/pkg/sftp v1.13.11
-	github.com/rurreac/conpty v0.0.0-20260124200804-ca0a26c39d03
+	github.com/rurreac/conpty v0.0.0-20261124140714-bbfed9b71911
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	golang.org/x/crypto v0.58.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.47.0
 )
 
