@@ -47,6 +47,8 @@ make <TARGET> UPX_BRUTE=yes
 Makefiles for building [Server](server/cmd) or [Client](client/cmd) only, are also included just in case it fits best your purpose. 
 The combined Slider Server/Client binary is the recommended way to go. For those binaries that allow UPX packing, the final size of a standalone binary is practically identical to the combined binary.
 
+The root `Makefile` also provides targets for the companion daemon (`make sliderd`, `make sliderd-all`), companion CLI (`make slider-ctl`, `make slider-ctl-all`, or `make daemons` for both), and the local Docker Compose test lab (`make testenv-up`, `make testenv-down`).
+
 ## Server
 
 ```
@@ -790,3 +792,44 @@ flag. The first name is also the certificate Common Name, and the loopback (`loc
 a SAN. The generated pair can be passed straight to `--listener-cert` and `--listener-key`.
 
 Passing `--ca-key` also dumps the CA private key to `ca_key.pem`, so certificates can be signed with `openssl` as well.
+
+## Companion Daemon & CLI
+
+Alongside the core `slider` binary, this repository ships a headless operator daemon (`sliderd`), a control-plane CLI (`slider-ctl`), and the reusable Go packages that power them (`pkg/daemon`, `pkg/operator`, `pkg/supervisor`).
+
+### `sliderd`
+
+`sliderd` (`./cmd/sliderd`) runs the headless operator backend (local HTTP/SSE/WebSocket API plus the `slider-ctl` control plane) over a Unix domain socket on macOS/Linux or loopback TCP with a bearer token on Windows (or with `--tcp`):
+
+```sh
+make sliderd
+./build/sliderd [flags]
+```
+
+Flags:
+- `--dir string`: Config and state directory override (default: OS user config dir)
+- `--tcp`: Listen on loopback TCP with bearer token instead of a Unix socket
+- `--listen string`: Loopback TCP listen address when `--tcp` is set (default `"127.0.0.1:0"`)
+- `--socket string`: Explicit Unix socket path override
+- `--print-info`: Print connection info JSON line to stdout on startup
+- `--no-autostart`: Skip auto-starting the local hub and auto-attaching saved hubs
+
+### `slider-ctl`
+
+`slider-ctl` (`./cmd/slider-ctl`) drives a running `sliderd` or compatible daemon instance from the terminal, scripts, or automation over the local control plane (`status`, `hosts`, `panes`, `new`, `split`, `send`, `focus`, `close`, `sftp`, `pick`, `input`):
+
+```sh
+make slider-ctl
+./build/slider-ctl status
+```
+
+It auto-discovers the active daemon via its `ctl.json` metadata file, or accepts `SLIDER_CTL_SOCK`, `SLIDER_CTL_URL`, and `SLIDER_CTL_TOKEN` environment variables.
+
+## Test Environment
+
+A multi-hub, multi-distro Docker Compose lab (covering reverse clients, listener clients with mTLS, and multi-hop relayed agents) is included in [`testenv/`](testenv/README.md):
+
+```sh
+make testenv-up
+make testenv-down
+```
