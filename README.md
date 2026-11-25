@@ -44,7 +44,7 @@ For building binaries with the same compression level as the ones available for 
 ```
 make <TARGET> UPX_BRUTE=yes
 ```
-Makefiles for building [Server](server/cmd) or [Client](client/cmd) only, are also included just in case it fits best your purpose. 
+Makefiles for building [Server](server/cmd), [Client](client/cmd), [sliderd](sliderd/cmd), or [slider-ctl](slider-ctl/cmd) standalone are also included just in case it fits best your purpose. 
 The combined Slider Server/Client binary is the recommended way to go. For those binaries that allow UPX packing, the final size of a standalone binary is practically identical to the combined binary.
 
 The root `Makefile` also provides targets for the companion daemon (`make sliderd`, `make sliderd-all`), companion CLI (`make slider-ctl`, `make slider-ctl-all`, or `make daemons` for both), and the local Docker Compose test lab (`make testenv-up`, `make testenv-down`).
@@ -799,7 +799,7 @@ Alongside the core `slider` binary, this repository ships a headless operator da
 
 ### `sliderd`
 
-`sliderd` (`./cmd/sliderd`) runs the headless operator backend (local HTTP/SSE/WebSocket API plus the `slider-ctl` control plane) over a Unix domain socket on macOS/Linux or loopback TCP with a bearer token on Windows (or with `--tcp`):
+`sliderd` (`./sliderd/cmd`) runs the headless operator backend (local HTTP/SSE/WebSocket API plus the `slider-ctl` control plane) over a Unix domain socket on macOS/Linux or loopback TCP with a bearer token on Windows (or with `--tcp`):
 
 ```sh
 make sliderd
@@ -816,7 +816,7 @@ Flags:
 
 ### `slider-ctl`
 
-`slider-ctl` (`./cmd/slider-ctl`) drives a running `sliderd` or compatible daemon instance from the terminal, scripts, or automation over the local control plane (`status`, `hosts`, `panes`, `new`, `split`, `send`, `focus`, `close`, `sftp`, `pick`, `input`):
+`slider-ctl` (`./slider-ctl/cmd`) drives a running `sliderd` or compatible daemon instance from the terminal, scripts, or automation over the local control plane (`status`, `hosts`, `panes`, `new`, `split`, `send`, `focus`, `close`, `sftp`, `pick`, `input`):
 
 ```sh
 make slider-ctl

@@ -78,7 +78,7 @@ builds:
     no_unique_dist_dir: true
   - id: sliderd
     binary: sliderd_{{ .Os }}_{{ .Arch }}
-    main: ./cmd/sliderd
+    main: ./sliderd/cmd
     flags:
       - -trimpath
     ldflags:
@@ -94,7 +94,7 @@ builds:
     no_unique_dist_dir: true
   - id: slider-ctl
     binary: slider-ctl_{{ .Os }}_{{ .Arch }}
-    main: ./cmd/slider-ctl
+    main: ./slider-ctl/cmd
     flags:
       - -trimpath
     ldflags:

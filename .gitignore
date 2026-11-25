@@ -4,4 +4,6 @@ dist
 build
 server/cmd/build
 client/cmd/build
+sliderd/cmd/build
+slider-ctl/cmd/build
 .DS_Store

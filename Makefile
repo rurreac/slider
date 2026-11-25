@@ -129,11 +129,11 @@ endif
 .PHONY: sliderd slider-ctl daemons testenv-up testenv-down
 sliderd: $(BUILD_DIR)
 	@echo "Building sliderd..."
-	go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd ./cmd/sliderd
+	go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd ./sliderd/cmd
 
 slider-ctl: $(BUILD_DIR)
 	@echo "Building slider-ctl..."
-	go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl ./cmd/slider-ctl
+	go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl ./slider-ctl/cmd
 
 daemons: sliderd slider-ctl
 
@@ -148,40 +148,40 @@ testenv-down:
 sliderd-all: $(BUILD_DIR) macos-arm64-sliderd macos-amd64-sliderd windows-x86-sliderd windows-amd64-sliderd windows-arm64-sliderd linux-x86-sliderd linux-amd64-sliderd linux-arm64-sliderd
 
 macos-arm64-sliderd:
-	GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-darwin-arm64 ./cmd/sliderd
+	GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-darwin-arm64 ./sliderd/cmd
 
 macos-amd64-sliderd:
-	GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-darwin-amd64 ./cmd/sliderd
+	GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-darwin-amd64 ./sliderd/cmd
 
 windows-x86-sliderd:
-	GOOS=windows GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-x86.exe ./cmd/sliderd
+	GOOS=windows GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-x86.exe ./sliderd/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/sliderd-windows-x86.exe || echo "UPX compression failed, using uncompressed binary"
 endif
 
 windows-amd64-sliderd:
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-amd64.exe ./cmd/sliderd
+	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-amd64.exe ./sliderd/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/sliderd-windows-amd64.exe || echo "UPX compression failed, using uncompressed binary"
 endif
 
 windows-arm64-sliderd:
-	GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-arm64.exe ./cmd/sliderd
+	GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-windows-arm64.exe ./sliderd/cmd
 
 linux-x86-sliderd:
-	GOOS=linux GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-x86 ./cmd/sliderd
+	GOOS=linux GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-x86 ./sliderd/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/sliderd-linux-x86 || echo "UPX compression failed, using uncompressed binary"
 endif
 
 linux-amd64-sliderd:
-	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-amd64 ./cmd/sliderd
+	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-amd64 ./sliderd/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/sliderd-linux-amd64 || echo "UPX compression failed, using uncompressed binary"
 endif
 
 linux-arm64-sliderd:
-	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-arm64 ./cmd/sliderd
+	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/sliderd-linux-arm64 ./sliderd/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/sliderd-linux-arm64 || echo "UPX compression failed, using uncompressed binary"
 endif
@@ -191,40 +191,40 @@ endif
 slider-ctl-all: $(BUILD_DIR) macos-arm64-slider-ctl macos-amd64-slider-ctl windows-x86-slider-ctl windows-amd64-slider-ctl windows-arm64-slider-ctl linux-x86-slider-ctl linux-amd64-slider-ctl linux-arm64-slider-ctl
 
 macos-arm64-slider-ctl:
-	GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-darwin-arm64 ./cmd/slider-ctl
+	GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-darwin-arm64 ./slider-ctl/cmd
 
 macos-amd64-slider-ctl:
-	GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-darwin-amd64 ./cmd/slider-ctl
+	GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-darwin-amd64 ./slider-ctl/cmd
 
 windows-x86-slider-ctl:
-	GOOS=windows GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-x86.exe ./cmd/slider-ctl
+	GOOS=windows GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-x86.exe ./slider-ctl/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/slider-ctl-windows-x86.exe || echo "UPX compression failed, using uncompressed binary"
 endif
 
 windows-amd64-slider-ctl:
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-amd64.exe ./cmd/slider-ctl
+	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-amd64.exe ./slider-ctl/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/slider-ctl-windows-amd64.exe || echo "UPX compression failed, using uncompressed binary"
 endif
 
 windows-arm64-slider-ctl:
-	GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-arm64.exe ./cmd/slider-ctl
+	GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-windows-arm64.exe ./slider-ctl/cmd
 
 linux-x86-slider-ctl:
-	GOOS=linux GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-x86 ./cmd/slider-ctl
+	GOOS=linux GOARCH=386 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-x86 ./slider-ctl/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/slider-ctl-linux-x86 || echo "UPX compression failed, using uncompressed binary"
 endif
 
 linux-amd64-slider-ctl:
-	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-amd64 ./cmd/slider-ctl
+	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-amd64 ./slider-ctl/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/slider-ctl-linux-amd64 || echo "UPX compression failed, using uncompressed binary"
 endif
 
 linux-arm64-slider-ctl:
-	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-arm64 ./cmd/slider-ctl
+	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(BUILD_DIR)/slider-ctl-linux-arm64 ./slider-ctl/cmd
 ifeq ($(UPX_AVAILABLE),yes)
 	$(UPX_CMD) $(BUILD_DIR)/slider-ctl-linux-arm64 || echo "UPX compression failed, using uncompressed binary"
 endif
