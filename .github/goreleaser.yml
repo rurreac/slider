@@ -76,6 +76,38 @@ builds:
       - goos: 'darwin'
         goarch: '386'
     no_unique_dist_dir: true
+  - id: sliderd
+    binary: sliderd_{{ .Os }}_{{ .Arch }}
+    main: ./cmd/sliderd
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+      - GOVERSION={{ .Env.GOVERSION }}
+    goos: ['darwin', 'linux', 'windows']
+    goarch: [ '386', 'amd64', 'arm64' ]
+    ignore:
+      - goos: 'darwin'
+        goarch: '386'
+    no_unique_dist_dir: true
+  - id: slider-ctl
+    binary: slider-ctl_{{ .Os }}_{{ .Arch }}
+    main: ./cmd/slider-ctl
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+      - GOVERSION={{ .Env.GOVERSION }}
+    goos: ['darwin', 'linux', 'windows']
+    goarch: [ '386', 'amd64', 'arm64' ]
+    ignore:
+      - goos: 'darwin'
+        goarch: '386'
+    no_unique_dist_dir: true
 changelog:
   sort: asc
   filters:
@@ -123,6 +155,22 @@ archives:
     builds:
       - client
     name_template: "slider-client_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: ['tar.gz']
+    format_overrides:
+      - goos: windows
+        formats: ['zip']
+  - id: sliderd-archive
+    builds:
+      - sliderd
+    name_template: "sliderd_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: ['tar.gz']
+    format_overrides:
+      - goos: windows
+        formats: ['zip']
+  - id: slider-ctl-archive
+    builds:
+      - slider-ctl
+    name_template: "slider-ctl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats: ['tar.gz']
     format_overrides:
       - goos: windows
