@@ -77,6 +77,7 @@ From repo root:
 
 ```sh
 make testenv-up      # build + start detached
+make testenv-info    # print hub URLs, operator keys, TLS CA paths, and listener commands
 make testenv-down    # stop and remove
 ```
 
