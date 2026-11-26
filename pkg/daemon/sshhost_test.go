@@ -123,6 +123,108 @@ func TestSSHManager_KnownHostsTOFUAndMismatch(t *testing.T) {
 	}
 }
 
+func TestSSHManager_HostCertificateVerificationAndTOFU(t *testing.T) {
+	dir := t.TempDir()
+	userKH := filepath.Join(dir, "known_hosts")
+	sysKH := filepath.Join(dir, "ssh_known_hosts")
+
+	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
+	caSigner, _ := ssh.NewSignerFromKey(caPriv)
+	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	hostSigner, _ := ssh.NewSignerFromKey(hostPriv)
+
+	cert := &ssh.Certificate{
+		Key:             hostSigner.PublicKey(),
+		Serial:          1,
+		CertType:        ssh.HostCert,
+		KeyId:           "claude-host-cert",
+		ValidPrincipals: []string{"claude.example.com"},
+		ValidAfter:      0,
+		ValidBefore:     ssh.CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+		t.Fatalf("SignCert: %v", err)
+	}
+
+	h := SSHHost{Name: "claude", Hostname: "claude.example.com", Port: 22}
+	addr := &net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: 22}
+
+	// 1. Without @cert-authority, TOFU returns UnknownHostKeyError with the
+	// underlying host key, and TrustHostKey makes subsequent verification succeed.
+	m := &SSHManager{knownHosts: userKH, extraKnownHosts: []string{sysKH}}
+	cb := m.hostKeyCallback(h)
+	err := cb("claude.example.com:22", addr, cert)
+	var unk *UnknownHostKeyError
+	if !errors.As(err, &unk) {
+		t.Fatalf("expected UnknownHostKeyError for untrusted cert, got %v", err)
+	}
+	if unk.KeyType != hostSigner.PublicKey().Type() {
+		t.Fatalf("expected underlying key type %s, got %s", hostSigner.PublicKey().Type(), unk.KeyType)
+	}
+	if err := m.TrustHostKey(unk.Addr, unk.AuthorizedKey); err != nil {
+		t.Fatalf("TrustHostKey: %v", err)
+	}
+	if err := cb("claude.example.com:22", addr, cert); err != nil {
+		t.Fatalf("expected cert to verify after TOFU trust of underlying key, got %v", err)
+	}
+
+	// 2. With @cert-authority in system ssh_known_hosts (and empty user known_hosts),
+	// the host certificate verifies automatically without any TOFU prompt.
+	caLine := "@cert-authority *.example.com " + string(ssh.MarshalAuthorizedKey(caSigner.PublicKey()))
+	if err := os.WriteFile(sysKH, []byte(caLine), 0o644); err != nil {
+		t.Fatalf("write sysKH: %v", err)
+	}
+	m2 := &SSHManager{knownHosts: filepath.Join(dir, "empty_known_hosts"), extraKnownHosts: []string{sysKH}}
+	if err := m2.hostKeyCallback(h)("claude.example.com:22", addr, cert); err != nil {
+		t.Fatalf("expected cert to verify via @cert-authority in system known_hosts, got %v", err)
+	}
+
+	// 3. A malformed/unsupported line in known_hosts must not break valid lines.
+	noisyKH := filepath.Join(dir, "noisy_known_hosts")
+	noisyContent := "bad-host unsupported-key-type not-valid-base64!!!\n" + caLine
+	if err := os.WriteFile(noisyKH, []byte(noisyContent), 0o600); err != nil {
+		t.Fatalf("write noisyKH: %v", err)
+	}
+	m3 := &SSHManager{knownHosts: noisyKH}
+	if err := m3.hostKeyCallback(h)("claude.example.com:22", addr, cert); err != nil {
+		t.Fatalf("expected cert to verify despite malformed line in known_hosts, got %v", err)
+	}
+
+	// 4. preferredHostKeyAlgos prioritizes key algorithms already in known_hosts
+	// and ignores @cert-authority wildcard entries.
+	algos := m.preferredHostKeyAlgos("claude.example.com:22")
+	if len(algos) == 0 || algos[0] != ssh.KeyAlgoED25519 {
+		t.Fatalf("preferredHostKeyAlgos = %v, want %s first", algos, ssh.KeyAlgoED25519)
+	}
+	if got := m.preferredHostKeyAlgos("unknown.example.com:22"); got != nil {
+		t.Fatalf("preferredHostKeyAlgos(unknown) = %v, want nil", got)
+	}
+
+	// 5. A wildcard @cert-authority line in known_hosts must NOT cause a false
+	// MITM mismatch when connecting to a host with a plain host key.
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	otherSigner, _ := ssh.NewSignerFromKey(otherPriv)
+	err = m2.hostKeyCallback(SSHHost{Name: "other", Hostname: "other.example.com", Port: 22})("other.example.com:22", addr, otherSigner.PublicKey())
+	if !errors.As(err, &unk) {
+		t.Fatalf("expected UnknownHostKeyError (not MITM mismatch) when only @cert-authority matches, got %v", err)
+	}
+
+	// 6. A @revoked entry in known_hosts must be hard-rejected (never downgraded
+	// to UnknownHostKeyError / TOFU), for both plain keys and certificates.
+	revKH := filepath.Join(dir, "revoked_known_hosts")
+	revLine := "@revoked * " + string(ssh.MarshalAuthorizedKey(hostSigner.PublicKey()))
+	if err := os.WriteFile(revKH, []byte(revLine), 0o600); err != nil {
+		t.Fatalf("write revKH: %v", err)
+	}
+	mRev := &SSHManager{knownHosts: revKH}
+	if err := mRev.hostKeyCallback(h)("claude.example.com:22", addr, hostSigner.PublicKey()); err == nil || errors.As(err, &unk) {
+		t.Fatalf("expected hard revocation error for revoked plain key, got %v", err)
+	}
+	if err := mRev.hostKeyCallback(h)("claude.example.com:22", addr, cert); err == nil || errors.As(err, &unk) {
+		t.Fatalf("expected hard revocation error for cert with revoked host key, got %v", err)
+	}
+}
+
 func TestResolveSSHAgentSocket(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/test-agent.sock")
 	if got := resolveSSHAgentSocket("auto", ""); got != "/tmp/test-agent.sock" {
@@ -205,5 +307,123 @@ func TestDetectSSHAgents_OnlyShowsDetectedOrSelected(t *testing.T) {
 	}
 	if !foundBW {
 		t.Fatalf("expected detected Bitwarden agent in options: %+v", optsBW)
+	}
+}
+
+func TestSSHManager_EncryptedIdentityFileUnlock(t *testing.T) {
+	dir := t.TempDir()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+
+	// Unencrypted key.
+	plainBlock, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatalf("MarshalPrivateKey: %v", err)
+	}
+	plainPath := filepath.Join(dir, "id_plain")
+	if err := os.WriteFile(plainPath, pem.EncodeToMemory(plainBlock), 0o600); err != nil {
+		t.Fatalf("WriteFile plain: %v", err)
+	}
+
+	// Passphrase-protected key.
+	encBlock, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte("s3cr3t!"))
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyWithPassphrase: %v", err)
+	}
+	encPath := filepath.Join(dir, "id_enc")
+	if err := os.WriteFile(encPath, pem.EncodeToMemory(encBlock), 0o600); err != nil {
+		t.Fatalf("WriteFile enc: %v", err)
+	}
+
+	m := &SSHManager{getAgentConf: func() (string, string) { return "none", "" }}
+
+	enc, unlocked, err := m.CheckKeyStatus(plainPath)
+	if err != nil || enc || !unlocked {
+		t.Fatalf("CheckKeyStatus(plain) = (%v, %v, %v), want (false, true, nil)", enc, unlocked, err)
+	}
+
+	enc, unlocked, err = m.CheckKeyStatus(encPath)
+	if err != nil || !enc || unlocked {
+		t.Fatalf("CheckKeyStatus(enc) = (%v, %v, %v), want (true, false, nil)", enc, unlocked, err)
+	}
+
+	// clientConfig must return PassphraseRequiredError while locked.
+	_, _, err = m.clientConfig(SSHHost{Name: "k", Hostname: "127.0.0.1", IdentityFile: encPath, AgentSocket: "none"})
+	var passErr *PassphraseRequiredError
+	if !errors.As(err, &passErr) || passErr.KeyPath != encPath {
+		t.Fatalf("expected PassphraseRequiredError for %s, got %v", encPath, err)
+	}
+
+	// Wrong passphrase fails.
+	if err := m.UnlockKey(encPath, "wrong"); err == nil {
+		t.Fatal("expected UnlockKey with wrong passphrase to fail")
+	}
+
+	// Correct passphrase unlocks and caches signer in memory.
+	if err := m.UnlockKey(encPath, "s3cr3t!"); err != nil {
+		t.Fatalf("UnlockKey with right passphrase failed: %v", err)
+	}
+
+	enc, unlocked, err = m.CheckKeyStatus(encPath)
+	if err != nil || !enc || !unlocked {
+		t.Fatalf("CheckKeyStatus(enc after unlock) = (%v, %v, %v), want (true, true, nil)", enc, unlocked, err)
+	}
+
+	cfg, cleanup, err := m.clientConfig(SSHHost{Name: "k", Hostname: "127.0.0.1", IdentityFile: encPath, AgentSocket: "none"})
+	if err != nil {
+		t.Fatalf("clientConfig after unlock failed: %v", err)
+	}
+	if cleanup != nil {
+		cleanup()
+	}
+	if len(cfg.Auth) != 1 {
+		t.Fatalf("len(cfg.Auth) = %d, want 1", len(cfg.Auth))
+	}
+
+	// LockKey removes the cached signer so it requires passphrase again.
+	m.LockKey(encPath)
+	enc, unlocked, err = m.CheckKeyStatus(encPath)
+	if err != nil || !enc || unlocked {
+		t.Fatalf("CheckKeyStatus(enc after lock) = (%v, %v, %v), want (true, false, nil)", enc, unlocked, err)
+	}
+
+	// Re-unlock, then overwrite key file on disk -> cache must invalidate.
+	if err := m.UnlockKey(encPath, "s3cr3t!"); err != nil {
+		t.Fatalf("re-UnlockKey: %v", err)
+	}
+	_, priv2, _ := ed25519.GenerateKey(rand.Reader)
+	encBlock2, err := ssh.MarshalPrivateKeyWithPassphrase(priv2, "changed", []byte("new-pass"))
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyWithPassphrase 2: %v", err)
+	}
+	if err := os.WriteFile(encPath, pem.EncodeToMemory(encBlock2), 0o600); err != nil {
+		t.Fatalf("overwrite enc: %v", err)
+	}
+	enc, unlocked, err = m.CheckKeyStatus(encPath)
+	if err != nil || !enc || unlocked {
+		t.Fatalf("CheckKeyStatus(after disk overwrite) = (%v, %v, %v), want (true, false, nil)", enc, unlocked, err)
+	}
+
+	// Oversized file (>64 KiB) is rejected cleanly.
+	bigPath := filepath.Join(dir, "huge.key")
+	if err := os.WriteFile(bigPath, make([]byte, maxSSHKeyFileBytes+1), 0o600); err != nil {
+		t.Fatalf("WriteFile big: %v", err)
+	}
+	if _, _, err := m.CheckKeyStatus(bigPath); err == nil {
+		t.Fatal("expected CheckKeyStatus on oversized file to fail")
+	}
+
+	// Non-regular path (directory) is rejected cleanly.
+	if _, _, err := m.CheckKeyStatus(dir); err == nil {
+		t.Fatal("expected CheckKeyStatus on directory to fail")
+	}
+
+	// CloseAll clears cached unlocked signers from memory.
+	if err := m.UnlockKey(encPath, "new-pass"); err != nil {
+		t.Fatalf("UnlockKey(new-pass): %v", err)
+	}
+	m.CloseAll()
+	enc, unlocked, err = m.CheckKeyStatus(encPath)
+	if err != nil || !enc || unlocked {
+		t.Fatalf("CheckKeyStatus(after CloseAll) = (%v, %v, %v), want (true, false, nil)", enc, unlocked, err)
 	}
 }

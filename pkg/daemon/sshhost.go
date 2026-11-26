@@ -3,6 +3,8 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,30 +86,61 @@ func (e *UnknownHostKeyError) Error() string {
 	return fmt.Sprintf("unknown SSH host key for %s (%s %s)", e.Host, e.KeyType, e.Fingerprint)
 }
 
+// PassphraseRequiredError is returned when an SSH identity file is encrypted
+// and has not yet been unlocked in memory so the UI can prompt for its passphrase.
+type PassphraseRequiredError struct {
+	KeyPath string `json:"key_path"`
+}
+
+func (e *PassphraseRequiredError) Error() string {
+	return fmt.Sprintf("passphrase required for SSH identity file %s", e.KeyPath)
+}
+
+// maxSSHKeyFileBytes caps reads of SSH private key files so accidentally
+// selecting a huge file cannot exhaust memory.
+const maxSSHKeyFileBytes = 64 << 10 // 64 KiB
+
+type unlockedKeyEntry struct {
+	signer  ssh.Signer
+	modTime time.Time
+	size    int64
+}
+
 // SSHManager manages explicitly saved Direct SSH hosts and their pooled
 // *ssh.Client connections.
 type SSHManager struct {
-	mu           sync.Mutex
-	hosts        []SSHHost
-	nextID       int64
-	conns        map[int64]*ssh.Client
-	storePath    string
-	knownHosts   string
-	getAgentConf func() (mode, customSock string)
+	mu              sync.Mutex
+	hosts           []SSHHost
+	nextID          int64
+	conns           map[int64]*ssh.Client
+	unlockedKeys    map[string]unlockedKeyEntry // cleaned expanded key path -> decrypted signer (in-memory only)
+	storePath       string
+	knownHosts      string
+	extraKnownHosts []string // additional read-only known_hosts files (e.g. ~/.ssh/known_hosts2, /etc/ssh/ssh_known_hosts)
+	getAgentConf    func() (mode, customSock string)
 }
 
 func newSSHManager(getAgentConf func() (mode, customSock string)) *SSHManager {
 	dir := filepath.Dir(settingsFile())
 	home, _ := os.UserHomeDir()
 	kh := ""
+	var extra []string
 	if home != "" {
 		kh = filepath.Join(home, ".ssh", "known_hosts")
+		extra = append(extra, filepath.Join(home, ".ssh", "known_hosts2"))
+	}
+	if runtime.GOOS != "windows" {
+		extra = append(extra, "/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")
+	} else if pd := os.Getenv("ProgramData"); pd != "" {
+		extra = append(extra, filepath.Join(pd, "ssh", "ssh_known_hosts"))
 	}
 	m := &SSHManager{
-		conns:        make(map[int64]*ssh.Client),
-		storePath:    filepath.Join(dir, "ssh_hosts.json"),
-		knownHosts:   kh,
-		getAgentConf: getAgentConf,
+		conns:           make(map[int64]*ssh.Client),
+		unlockedKeys:    make(map[string]unlockedKeyEntry),
+		storePath:       filepath.Join(dir, "ssh_hosts.json"),
+		knownHosts:      kh,
+		extraKnownHosts: extra,
+		getAgentConf:    getAgentConf,
 	}
 	m.load()
 	return m
@@ -240,11 +273,12 @@ func (m *SSHManager) Delete(id int64) error {
 	return m.saveLocked()
 }
 
-// CloseAll tears down every pooled SSH client (called on shutdown).
+// CloseAll tears down every pooled SSH client and clears unlocked keys (called on shutdown).
 func (m *SSHManager) CloseAll() {
 	m.mu.Lock()
 	conns := m.conns
 	m.conns = make(map[int64]*ssh.Client)
+	clear(m.unlockedKeys)
 	m.mu.Unlock()
 	for _, cli := range conns {
 		_ = cli.Close()
@@ -413,23 +447,67 @@ func (m *SSHManager) clientConfig(h SSHHost) (*ssh.ClientConfig, func(), error) 
 		}
 	}
 
-	// 2. Explicit IdentityFile or default unencrypted keys.
+	// 2. Explicit IdentityFile or default keys.
 	var keyFiles []string
-	if h.IdentityFile != "" {
-		keyFiles = append(keyFiles, expandTilde(h.IdentityFile))
+	explicitKey := h.IdentityFile != ""
+	if explicitKey {
+		keyFiles = append(keyFiles, cleanKeyPath(h.IdentityFile))
 	} else if home, err := os.UserHomeDir(); err == nil {
 		for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
 			keyFiles = append(keyFiles, filepath.Join(home, ".ssh", name))
 		}
 	}
 	var signers []ssh.Signer
+	var lockedKey string
 	for _, kf := range keyFiles {
-		raw, err := os.ReadFile(kf)
+		info, err := os.Stat(kf)
 		if err != nil {
+			if explicitKey {
+				if cleanup != nil {
+					cleanup()
+				}
+				return nil, nil, fmt.Errorf("read identity file %s: %w", h.IdentityFile, err)
+			}
 			continue
 		}
-		if signer, err := ssh.ParsePrivateKey(raw); err == nil {
+		if signer, ok := m.unlockedSigner(kf, info.ModTime(), info.Size()); ok {
 			signers = append(signers, signer)
+			continue
+		}
+		raw, _, _, err := readSSHKeyFile(kf)
+		if err != nil {
+			if explicitKey {
+				if cleanup != nil {
+					cleanup()
+				}
+				return nil, nil, fmt.Errorf("read identity file %s: %w", h.IdentityFile, err)
+			}
+			continue
+		}
+		signer, err := ssh.ParsePrivateKey(raw)
+		clear(raw)
+		if err == nil {
+			signers = append(signers, signer)
+			continue
+		}
+		var passErr *ssh.PassphraseMissingError
+		if errors.As(err, &passErr) {
+			if explicitKey {
+				if cleanup != nil {
+					cleanup()
+				}
+				return nil, nil, &PassphraseRequiredError{KeyPath: h.IdentityFile}
+			}
+			if lockedKey == "" {
+				lockedKey = kf
+			}
+			continue
+		}
+		if explicitKey {
+			if cleanup != nil {
+				cleanup()
+			}
+			return nil, nil, fmt.Errorf("parse identity file %s: %w", h.IdentityFile, err)
 		}
 	}
 	if len(signers) > 0 {
@@ -440,39 +518,250 @@ func (m *SSHManager) clientConfig(h SSHHost) (*ssh.ClientConfig, func(), error) 
 		if cleanup != nil {
 			cleanup()
 		}
+		if lockedKey != "" {
+			return nil, nil, &PassphraseRequiredError{KeyPath: lockedKey}
+		}
 		return nil, nil, errors.New("no SSH auth available (configure an SSH agent or IdentityFile)")
 	}
 
 	return &ssh.ClientConfig{
-		User:            h.effectiveUser(),
-		Auth:            auths,
-		HostKeyCallback: m.hostKeyCallback(h),
-		Timeout:         10 * time.Second,
+		User:              h.effectiveUser(),
+		Auth:              auths,
+		HostKeyCallback:   m.hostKeyCallback(h),
+		HostKeyAlgorithms: m.preferredHostKeyAlgos(h.addr()),
+		Timeout:           10 * time.Second,
 	}, cleanup, nil
+}
+
+// dummyProbeKey is a valid, unmatchable public key used solely to query
+// knownhosts callbacks for which key algorithms are already recorded for a host.
+var dummyProbeKey, _ = ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+
+// defaultHostKeyAlgos mirrors golang.org/x/crypto/ssh's default preference
+// order for fallback when a host has known_hosts entries.
+var defaultHostKeyAlgos = []string{
+	ssh.CertAlgoED25519v01,
+	ssh.CertAlgoSKED25519v01,
+	ssh.CertAlgoRSASHA512v01,
+	ssh.CertAlgoRSASHA256v01,
+	ssh.CertAlgoECDSA256v01,
+	ssh.CertAlgoECDSA384v01,
+	ssh.CertAlgoECDSA521v01,
+	ssh.CertAlgoSKECDSA256v01,
+	ssh.KeyAlgoED25519,
+	ssh.KeyAlgoSKED25519,
+	ssh.KeyAlgoECDSA256,
+	ssh.KeyAlgoSKECDSA256,
+	ssh.KeyAlgoECDSA384,
+	ssh.KeyAlgoECDSA521,
+	ssh.KeyAlgoRSASHA512,
+	ssh.KeyAlgoRSASHA256,
+	ssh.KeyAlgoRSA,
+}
+
+// preferredHostKeyAlgos inspects known_hosts for addr and returns a
+// HostKeyAlgorithms list that prioritizes algorithms already recorded for that
+// host (matching OpenSSH's behavior so a server offering multiple key types or
+// host certificates negotiates the key type present in known_hosts).
+// Returns nil when no explicit host keys are recorded for addr.
+func (m *SSHManager) preferredHostKeyAlgos(addr string) []string {
+	if dummyProbeKey == nil || addr == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var pref []string
+	add := func(algo string) {
+		if _, ok := seen[algo]; ok {
+			return
+		}
+		seen[algo] = struct{}{}
+		pref = append(pref, algo)
+	}
+
+	dummyRemote := &net.TCPAddr{}
+	for _, khFile := range m.knownHostFiles() {
+		_, cbPlain, err := loadKnownHostsCallbacks(khFile)
+		if err != nil || cbPlain == nil {
+			continue
+		}
+		err = cbPlain(addr, dummyRemote, dummyProbeKey)
+		var keyErr *knownhosts.KeyError
+		if !errors.As(err, &keyErr) || len(keyErr.Want) == 0 {
+			continue
+		}
+		for _, want := range keyErr.Want {
+			if want.Key == nil {
+				continue
+			}
+			kt := want.Key.Type()
+			if kt == ssh.KeyAlgoRSA {
+				add(ssh.KeyAlgoRSASHA512)
+				add(ssh.KeyAlgoRSASHA256)
+				add(ssh.KeyAlgoRSA)
+			} else {
+				add(kt)
+			}
+		}
+	}
+	if len(pref) == 0 {
+		return nil
+	}
+	for _, algo := range defaultHostKeyAlgos {
+		add(algo)
+	}
+	return pref
+}
+
+func (m *SSHManager) knownHostFiles() []string {
+	files := make([]string, 0, 1+len(m.extraKnownHosts))
+	if m.knownHosts != "" {
+		files = append(files, m.knownHosts)
+	}
+	files = append(files, m.extraKnownHosts...)
+	return files
 }
 
 func (m *SSHManager) hostKeyCallback(h SSHHost) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		if m.knownHosts != "" {
-			if cb, err := knownhosts.New(m.knownHosts); err == nil {
-				err = cb(hostname, remote, key)
-				if err == nil {
-					return nil
+		cert, isCert := key.(*ssh.Certificate)
+		for _, khFile := range m.knownHostFiles() {
+			cbAll, cbPlain, err := loadKnownHostsCallbacks(khFile)
+			if err != nil {
+				continue
+			}
+			if isCert {
+				// 1. For OpenSSH host certificates, verify against @cert-authority
+				// entries first (cbAll).
+				if cbAll != nil {
+					if err := cbAll(hostname, remote, key); err == nil {
+						return nil
+					} else {
+						var revErr *knownhosts.RevokedError
+						if errors.As(err, &revErr) {
+							return fmt.Errorf("SSH host key is revoked for %s (check %s)", hostname, khFile)
+						}
+					}
 				}
-				var keyErr *knownhosts.KeyError
-				if errors.As(err, &keyErr) && len(keyErr.Want) > 0 {
-					return fmt.Errorf("SSH host key mismatch for %s (possible MITM; check %s)", hostname, m.knownHosts)
+				// 2. If no @cert-authority matched, fall back to checking the
+				// certificate's underlying host public key against plain
+				// known_hosts entries (cbPlain, excluding @cert-authority lines
+				// so wildcard CAs never cause false MITM mismatches).
+				if cbPlain != nil && cert.Key != nil {
+					if err := cbPlain(hostname, remote, cert.Key); err == nil {
+						return nil
+					} else {
+						var revErr *knownhosts.RevokedError
+						if errors.As(err, &revErr) {
+							return fmt.Errorf("SSH host key is revoked for %s (check %s)", hostname, khFile)
+						}
+						var keyErr *knownhosts.KeyError
+						if errors.As(err, &keyErr) && len(keyErr.Want) > 0 {
+							return fmt.Errorf("SSH host key mismatch for %s (possible MITM; check %s)", hostname, khFile)
+						}
+					}
+				}
+			} else if cbPlain != nil {
+				// Plain host key: check against non-@cert-authority entries.
+				if err := cbPlain(hostname, remote, key); err == nil {
+					return nil
+				} else {
+					var revErr *knownhosts.RevokedError
+					if errors.As(err, &revErr) {
+						return fmt.Errorf("SSH host key is revoked for %s (check %s)", hostname, khFile)
+					}
+					var keyErr *knownhosts.KeyError
+					if errors.As(err, &keyErr) && len(keyErr.Want) > 0 {
+						return fmt.Errorf("SSH host key mismatch for %s (possible MITM; check %s)", hostname, khFile)
+					}
 				}
 			}
+		}
+		trustKey := key
+		if isCert && cert.Key != nil {
+			trustKey = cert.Key
 		}
 		return &UnknownHostKeyError{
 			Host:          h.Name,
 			Addr:          knownhosts.Normalize(hostname),
-			KeyType:       key.Type(),
-			Fingerprint:   ssh.FingerprintSHA256(key),
-			AuthorizedKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))),
+			KeyType:       trustKey.Type(),
+			Fingerprint:   ssh.FingerprintSHA256(trustKey),
+			AuthorizedKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(trustKey))),
 		}
 	}
+}
+
+// loadKnownHostsCallbacks returns two callbacks for a known_hosts file:
+//   - cbAll:   all valid lines (including @cert-authority), used to verify host
+//              certificates.
+//   - cbPlain: all valid lines EXCEPT @cert-authority, used for plain host keys
+//              and HostKeyAlgorithms lookup. This works around a known bug in
+//              x/crypto/ssh/knownhosts where @cert-authority lines (e.g.
+//              "@cert-authority * ...") are matched by plain host-key checks
+//              and cause false MITM mismatches.
+//
+// Malformed or unsupported lines are skipped (matching OpenSSH behavior).
+func loadKnownHostsCallbacks(path string) (cbAll, cbPlain ssh.HostKeyCallback, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	hasCertAuth := strings.Contains(string(raw), "@cert-authority")
+	if !hasCertAuth {
+		if cb, err := knownhosts.New(path); err == nil {
+			return cb, cb, nil
+		}
+	}
+
+	var allLines, plainLines []string
+	sc := bufio.NewScanner(strings.NewReader(string(raw)))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		marker, _, _, _, _, pErr := ssh.ParseKnownHosts([]byte(line + "\n"))
+		if pErr != nil {
+			continue
+		}
+		allLines = append(allLines, line)
+		if marker != "cert-authority" {
+			plainLines = append(plainLines, line)
+		}
+	}
+	if len(allLines) == 0 {
+		return nil, nil, errors.New("no valid entries in known_hosts")
+	}
+	cbAll, err = knownhostsFromLines(allLines)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(plainLines) == len(allLines) {
+		return cbAll, cbAll, nil
+	}
+	if len(plainLines) > 0 {
+		cbPlain, _ = knownhostsFromLines(plainLines)
+	}
+	return cbAll, cbPlain, nil
+}
+
+func knownhostsFromLines(lines []string) (ssh.HostKeyCallback, error) {
+	tmp, err := os.CreateTemp("", "slider-kh-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	for _, line := range lines {
+		if _, err := tmp.WriteString(line + "\n"); err != nil {
+			_ = tmp.Close()
+			return nil, err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	return knownhosts.New(tmpPath)
 }
 
 // TrustHostKey appends an accepted host key to known_hosts (TOFU).
@@ -914,4 +1203,131 @@ func (m *SSHManager) TestHost(h SSHHost) (int64, error) {
 	}
 	_ = cli.Close()
 	return time.Since(start).Milliseconds(), nil
+}
+
+func cleanKeyPath(path string) string {
+	return filepath.Clean(expandTilde(strings.TrimSpace(path)))
+}
+
+func readSSHKeyFile(cleanedPath string) ([]byte, time.Time, int64, error) {
+	f, err := os.Open(cleanedPath)
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, time.Time{}, 0, errors.New("identity file path must be a regular file")
+	}
+	if info.Size() > maxSSHKeyFileBytes {
+		return nil, time.Time{}, 0, errors.New("identity file is too large to be an SSH private key")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSSHKeyFileBytes+1))
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	if len(raw) > maxSSHKeyFileBytes {
+		clear(raw)
+		return nil, time.Time{}, 0, errors.New("identity file is too large to be an SSH private key")
+	}
+	return raw, info.ModTime(), info.Size(), nil
+}
+
+func (m *SSHManager) unlockedSigner(cleanedPath string, modTime time.Time, size int64) (ssh.Signer, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unlockedKeys == nil {
+		return nil, false
+	}
+	entry, ok := m.unlockedKeys[cleanedPath]
+	if !ok {
+		return nil, false
+	}
+	if !entry.modTime.Equal(modTime) || entry.size != size {
+		delete(m.unlockedKeys, cleanedPath)
+		return nil, false
+	}
+	return entry.signer, true
+}
+
+// CheckKeyStatus inspects an SSH identity file and reports whether it is
+// encrypted with a passphrase and whether it is currently unlocked in memory.
+func (m *SSHManager) CheckKeyStatus(path string) (encrypted bool, unlocked bool, err error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return false, false, errors.New("identity file path is required")
+	}
+	cleaned := cleanKeyPath(trimmed)
+	raw, modTime, size, err := readSSHKeyFile(cleaned)
+	if err != nil {
+		return false, false, err
+	}
+	defer clear(raw)
+	if _, err := ssh.ParsePrivateKey(raw); err == nil {
+		return false, true, nil
+	} else {
+		var passErr *ssh.PassphraseMissingError
+		if errors.As(err, &passErr) {
+			_, ok := m.unlockedSigner(cleaned, modTime, size)
+			return true, ok, nil
+		}
+		return false, false, fmt.Errorf("invalid SSH private key: %w", err)
+	}
+}
+
+// UnlockKey decrypts a passphrase-protected SSH private key and caches the
+// resulting ssh.Signer in memory for the lifetime of the daemon process.
+// The passphrase is never persisted to disk.
+func (m *SSHManager) UnlockKey(path, passphrase string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return errors.New("identity file path is required")
+	}
+	cleaned := cleanKeyPath(trimmed)
+	raw, modTime, size, err := readSSHKeyFile(cleaned)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	if _, err := ssh.ParsePrivateKey(raw); err == nil {
+		return nil
+	}
+	passBytes := []byte(passphrase)
+	defer clear(passBytes)
+	signer, err := ssh.ParsePrivateKeyWithPassphrase(raw, passBytes)
+	if err != nil {
+		if errors.Is(err, x509.IncorrectPasswordError) {
+			return errors.New("incorrect passphrase")
+		}
+		return fmt.Errorf("unlock SSH key: %w", err)
+	}
+	m.mu.Lock()
+	if m.unlockedKeys == nil {
+		m.unlockedKeys = make(map[string]unlockedKeyEntry)
+	}
+	m.unlockedKeys[cleaned] = unlockedKeyEntry{
+		signer:  signer,
+		modTime: modTime,
+		size:    size,
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// LockKey removes a decrypted key from memory (or all keys when path is empty).
+func (m *SSHManager) LockKey(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unlockedKeys == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		clear(m.unlockedKeys)
+		return
+	}
+	delete(m.unlockedKeys, cleanKeyPath(trimmed))
 }

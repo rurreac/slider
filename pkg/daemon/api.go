@@ -312,7 +312,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		fwd, err := ctrl.Forwarder().StartSocks(body.Hub, body.ID, body.LocalAddr)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, fwd)
@@ -331,7 +331,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		fwd, err := ctrl.Forwarder().StartLocal(body.Hub, body.ID, body.LocalAddr, body.RemoteHost, body.RemotePort)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, fwd)
@@ -351,7 +351,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		fwd, err := ctrl.Forwarder().StartReverse(body.Hub, body.ID, body.BindHost, body.BindPort, body.FwdHost, body.FwdPort)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, fwd)
@@ -698,12 +698,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 			ShellIntegration: body.ShellIntegration,
 		})
 		if err != nil {
-			var unk *UnknownHostKeyError
-			if errors.As(err, &unk) {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": unk.Error(), "unknown_host_key": unk})
-				return
-			}
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"sid": sid})
@@ -817,7 +812,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		listing, err := ctrl.SftpList(r.URL.Query().Get("hub"), id, r.URL.Query().Get("path"))
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, listing)
@@ -831,7 +826,7 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		listing, err := ctrl.SftpTree(r.URL.Query().Get("hub"), id, r.URL.Query().Get("path"))
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, listing)
@@ -1280,10 +1275,50 @@ func NewAPIHandler(ctrl *Controller, assets http.Handler, opts ...APIOptions) ht
 		}
 		ms, err := ctrl.SSH().TestHost(body)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeSSHErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": ms})
+	})
+
+	mux.HandleFunc("GET /api/ssh/key/status", func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Query().Get("path")
+		encrypted, unlocked, err := ctrl.SSH().CheckKeyStatus(path)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":      path,
+			"encrypted": encrypted,
+			"unlocked":  unlocked,
+		})
+	})
+
+	mux.HandleFunc("POST /api/ssh/key/unlock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Path       string `json:"path"`
+			Passphrase string `json:"passphrase"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if err := ctrl.SSH().UnlockKey(body.Path, body.Passphrase); err != nil {
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/ssh/key/lock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Path string `json:"path"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		ctrl.SSH().LockKey(body.Path)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("GET /api/ssh/config-candidates", func(w http.ResponseWriter, r *http.Request) {
@@ -1531,6 +1566,20 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]any{"error": err.Error()})
+}
+
+func writeSSHErr(w http.ResponseWriter, code int, err error) {
+	var unk *UnknownHostKeyError
+	if errors.As(err, &unk) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": unk.Error(), "unknown_host_key": unk})
+		return
+	}
+	var pass *PassphraseRequiredError
+	if errors.As(err, &pass) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": pass.Error(), "passphrase_required": pass})
+		return
+	}
+	writeErr(w, code, err)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
