@@ -140,6 +140,7 @@ func RunClient(cfg *Config) {
 	c.keepalive = cfg.Keepalive
 
 	c.sshConfig = &ssh.ClientConfig{
+		Config:          scrypt.DefaultSliderSSHConfig(),
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		ClientVersion:   "SSH-slider-client",
 		Timeout:         conf.Timeout,
@@ -201,7 +202,7 @@ func RunClient(cfg *Config) {
 		}
 
 		tlsOn := false
-		tlsConfig := &tls.Config{}
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 		listenerProto := "tcp"
 		if cfg.ListenerCert != "" && cfg.ListenerKey != "" {
 			tlsOn = true
@@ -260,7 +261,7 @@ func RunClient(cfg *Config) {
 		dialer := *listener.DefaultWebSocketDialer
 		c.wsConfig = &dialer
 
-		tlsConfig := &tls.Config{}
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 		if cfg.ClientTlsCA != "" {
 			caPem, rfErr := os.ReadFile(cfg.ClientTlsCA)
 			if rfErr != nil {

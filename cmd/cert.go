@@ -26,7 +26,7 @@ func newCertCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cert",
 		Short: "Dumps the CA and issues signed TLS listener certificates and keys",
-		Long: `Loads or creates a CA store if not exists and issues browser-friendly (ECDSA P-256) 
+		Long: `Loads or creates a CA store if not exists and issues browser-friendly (ECDSA P-384) 
 signed TLS server certificates.
 
 The CA certificate is also written out so it can be trusted by clients or passed

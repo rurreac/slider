@@ -25,7 +25,7 @@ var certNameSanitizer = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // GenerateCerts mirrors `slider cert`: it loads or creates the CA store in
 // outDir, writes the CA certificate (and optionally the CA private key), and
-// issues a CA-signed ECDSA P-256 server certificate for each serverNames entry
+// issues a CA-signed ECDSA P-384 server certificate for each serverNames entry
 // (a comma-separated SAN list; the first name names the files). An empty
 // serverNames defaults to "localhost" and an empty outDir to Slider's home. It
 // returns the first certificate/key plus the CA path so the UI can fill fields.
@@ -100,7 +100,7 @@ type localHubTLS struct {
 
 // ensureLocalHubTLS issues TLS material for the local hub the same way the
 // `slider cert` command does: it loads (or creates) the CA store the hub itself
-// uses, issues a CA-signed ECDSA P-256 server certificate with loopback SANs,
+// uses, issues a CA-signed ECDSA P-384 server certificate with loopback SANs,
 // and also writes out the CA certificate. Reusing the same ca-store keeps the
 // hub's CA, server key and the operator key the GUI auto-attaches with all
 // consistent.
@@ -155,7 +155,7 @@ func ensureOperatorClientCert() (certPath, keyPath string, err error) {
 		return "", "", fmt.Errorf("CA store has no certificate authority")
 	}
 
-	priv, gErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, gErr := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if gErr != nil {
 		return "", "", gErr
 	}
@@ -164,7 +164,7 @@ func ensureOperatorClientCert() (certPath, keyPath string, err error) {
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "slider-operator"},
 		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().AddDate(5, 0, 0),
+		NotAfter:              time.Now().AddDate(2, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,

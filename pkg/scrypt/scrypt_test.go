@@ -1,14 +1,50 @@
 package scrypt
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 )
+
+func TestNewKeyPair(t *testing.T) {
+	keyPair, err := NewKeyPair()
+	if err != nil {
+		t.Fatalf("Failed to generate P-384 key pair: %v", err)
+	}
+	if keyPair.PrivateKey == "" {
+		t.Error("Private key is empty")
+	}
+	if keyPair.FingerPrint == "" {
+		t.Error("Fingerprint is empty")
+	}
+	if !strings.HasPrefix(keyPair.SSHPublicKey, ssh.KeyAlgoECDSA384+" ") {
+		t.Errorf("expected %s public key, got %q", ssh.KeyAlgoECDSA384, keyPair.SSHPublicKey)
+	}
+	signer, err := SignerFromKey(keyPair.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignerFromKey failed for P-384 key: %v", err)
+	}
+	if signer.PublicKey().Type() != ssh.KeyAlgoECDSA384 {
+		t.Errorf("expected signer key type %s, got %s", ssh.KeyAlgoECDSA384, signer.PublicKey().Type())
+	}
+}
 
 func TestNewEd25519KeyPair(t *testing.T) {
 	// Test key generation
@@ -147,13 +183,34 @@ func TestCreateTLSServerCertificate_BrowserFriendly(t *testing.T) {
 		t.Fatalf("CreateTLSServerCertificate failed: %v", err)
 	}
 
-	// Leaf key must be ECDSA P-256, not Ed25519, for broad browser support.
+	// Leaf key must be ECDSA P-384 for broad browser support and NIST alignment.
 	pub, ok := gc.Cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok {
 		t.Fatalf("expected ECDSA public key, got %T", gc.Cert.PublicKey)
 	}
-	if pub.Curve != elliptic.P256() {
-		t.Errorf("expected P-256 curve, got %v", pub.Curve)
+	if pub.Curve != elliptic.P384() {
+		t.Errorf("expected P-384 curve, got %v", pub.Curve)
+	}
+
+	// CA key must also be ECDSA P-384.
+	caPub, ok := ca.CAPublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("expected ECDSA CA public key, got %T", ca.CAPublicKey)
+	}
+	if caPub.Curve != elliptic.P384() {
+		t.Errorf("expected CA P-384 curve, got %v", caPub.Curve)
+	}
+
+	// Leaf must verify against the CA pool.
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca.CertPEM) {
+		t.Fatal("failed to append CA PEM to root pool")
+	}
+	if _, err := gc.Cert.Verify(x509.VerifyOptions{
+		DNSName: "example.local",
+		Roots:   roots,
+	}); err != nil {
+		t.Fatalf("leaf cert failed verification against CA: %v", err)
 	}
 
 	// Must carry serverAuth and the documented SANs.
@@ -187,5 +244,124 @@ func TestCreateTLSServerCertificate_BrowserFriendly(t *testing.T) {
 	// The generated TLS cert must be usable.
 	if len(gc.TLSCert.Certificate) == 0 {
 		t.Error("expected a usable TLS certificate")
+	}
+}
+
+func TestServerKeyPairFromFile_ReloadAndSign(t *testing.T) {
+	tmpDir := t.TempDir()
+	storePath := filepath.Join(tmpDir, "server-cert.json")
+
+	kp1, err := ServerKeyPairFromFile(storePath)
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	kp2, err := ServerKeyPairFromFile(storePath)
+	if err != nil {
+		t.Fatalf("reload store: %v", err)
+	}
+
+	if kp2.CertificateAuthority == nil || kp2.CertificateAuthority.CAPrivateKey == nil {
+		t.Fatal("reloaded CA has nil CAPrivateKey")
+	}
+	gc, err := kp2.CertificateAuthority.CreateTLSServerCertificate("reloaded.local")
+	if err != nil {
+		t.Fatalf("CreateTLSServerCertificate after reload: %v", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(kp1.CertificateAuthority.CertPEM)
+	if _, err := gc.Cert.Verify(x509.VerifyOptions{
+		DNSName: "reloaded.local",
+		Roots:   roots,
+	}); err != nil {
+		t.Fatalf("leaf cert from reloaded CA failed verify: %v", err)
+	}
+}
+
+func TestServerKeyPairFromFile_LegacyEd25519Compat(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Legacy Root CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	var certPEM, keyPEM bytes.Buffer
+	_ = pem.Encode(&certPEM, &pem.Block{Type: "CERTIFICATE", Bytes: der})
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+	}
+	_ = pem.Encode(&keyPEM, &pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+
+	sshBlock, err := ssh.MarshalPrivateKey(crypto.PrivateKey(priv), "")
+	if err != nil {
+		t.Fatalf("ssh.MarshalPrivateKey: %v", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatalf("ssh.NewPublicKey: %v", err)
+	}
+	fp, err := GenerateFingerprint(sshPub)
+	if err != nil {
+		t.Fatalf("GenerateFingerprint: %v", err)
+	}
+
+	// Simulate the legacy on-disk JSON layout with Ed25519 byte fields.
+	legacyJSON := map[string]any{
+		"CertificateAuthority": map[string]any{
+			"CAPrivateKey": priv,
+			"CAPublicKey":  pub,
+			"CertPEM":      certPEM.Bytes(),
+			"KeyPEM":       keyPEM.Bytes(),
+		},
+		"KeyPair": map[string]any{
+			"PrivateKey":    base64.RawStdEncoding.EncodeToString(pkcs8),
+			"SSHPrivateKey": string(pem.EncodeToMemory(sshBlock)),
+			"SSHPublicKey":  string(ssh.MarshalAuthorizedKey(sshPub)),
+			"FingerPrint":   fp,
+		},
+	}
+	raw, err := json.Marshal(legacyJSON)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	storePath := filepath.Join(t.TempDir(), "legacy-server-cert.json")
+	if err := os.WriteFile(storePath, raw, 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	loaded, err := ServerKeyPairFromFile(storePath)
+	if err != nil {
+		t.Fatalf("ServerKeyPairFromFile on legacy Ed25519 store: %v", err)
+	}
+	signer, err := SignerFromKey(loaded.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignerFromKey on legacy Ed25519 store: %v", err)
+	}
+	if signer.PublicKey().Type() != ssh.KeyAlgoED25519 {
+		t.Errorf("expected %s signer, got %s", ssh.KeyAlgoED25519, signer.PublicKey().Type())
+	}
+	gc, err := loaded.CertificateAuthority.CreateTLSServerCertificate("legacy.local")
+	if err != nil {
+		t.Fatalf("CreateTLSServerCertificate with legacy Ed25519 CA: %v", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(loaded.CertificateAuthority.CertPEM)
+	if _, err := gc.Cert.Verify(x509.VerifyOptions{
+		DNSName: "legacy.local",
+		Roots:   roots,
+	}); err != nil {
+		t.Fatalf("leaf cert signed by legacy Ed25519 CA failed verify: %v", err)
 	}
 }

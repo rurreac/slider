@@ -14,6 +14,7 @@ import (
 	"slider/pkg/interpreter"
 	"slider/pkg/listener"
 	"slider/pkg/sconn"
+	"slider/pkg/scrypt"
 	"slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
@@ -92,7 +93,10 @@ func dialHub(rawURL string, signer ssh.Signer, customDNS string, tlsConfig *tls.
 			}
 			dialer.TLSClientConfig = tlsConfig
 		} else {
-			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			dialer.TLSClientConfig = &tls.Config{
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true,
+			}
 		}
 	}
 	wsConn, _, dErr := dialer.Dial(dialURL, nil)
@@ -102,6 +106,7 @@ func dialHub(rawURL string, signer ssh.Signer, customDNS string, tlsConfig *tls.
 
 	netConn := sconn.WsConnToNetConn(wsConn)
 	clientConf := &ssh.ClientConfig{
+		Config:          scrypt.DefaultSliderSSHConfig(),
 		User:            "operator",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),

@@ -8,6 +8,7 @@ import (
 	"slider/pkg/conf"
 	"slider/pkg/scrypt"
 	"slider/pkg/slog"
+	"strings"
 	"sync/atomic"
 )
 
@@ -75,7 +76,7 @@ func safeEnabled() (bool, error) {
 }
 
 func (s *server) newCertItem() (*scrypt.KeyPair, error) {
-	keypair, err := scrypt.NewEd25519KeyPair()
+	keypair, err := scrypt.NewKeyPair()
 	if err != nil {
 		return &scrypt.KeyPair{}, fmt.Errorf("failed to generate certificate: %s", err)
 	}
@@ -148,12 +149,27 @@ func (s *server) getCert(certID int64) (*scrypt.KeyPair, error) {
 	return &scrypt.KeyPair{}, fmt.Errorf("certID %d not found in cert jar", certID)
 }
 
+func sshKeyFilePrefix(sshPublicKey string) (string, error) {
+	switch {
+	case strings.HasPrefix(sshPublicKey, "ecdsa-sha2-"):
+		return "id_ecdsa", nil
+	case strings.HasPrefix(sshPublicKey, "ssh-ed25519"):
+		return "id_ed25519", nil
+	default:
+		return "", fmt.Errorf("unsupported SSH key algorithm")
+	}
+}
+
 func (s *server) savePrivateKey(certID int64) (string, error) {
 	keyPair, err := s.getCert(certID)
 	if err != nil {
 		return "", fmt.Errorf("certID %d not found in cert jar", certID)
 	}
-	privateKeyPath := fmt.Sprintf("%sid_ed25519_cert%d", conf.GetSSHCertsPath(), certID)
+	prefix, pErr := sshKeyFilePrefix(keyPair.SSHPublicKey)
+	if pErr != nil {
+		return "", pErr
+	}
+	privateKeyPath := fmt.Sprintf("%s%s_cert%d", conf.GetSSHCertsPath(), prefix, certID)
 	privateKey, pvOErr := os.OpenFile(
 		privateKeyPath,
 		os.O_RDWR|os.O_CREATE|os.O_TRUNC,
@@ -174,7 +190,11 @@ func (s *server) savePublicKey(certID int64) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("certID %d not found in cert jar", certID)
 	}
-	publicKeyPath := fmt.Sprintf("%sid_ed25519_cert%d.pub", conf.GetSSHCertsPath(), certID)
+	prefix, pErr := sshKeyFilePrefix(keyPair.SSHPublicKey)
+	if pErr != nil {
+		return "", pErr
+	}
+	publicKeyPath := fmt.Sprintf("%s%s_cert%d.pub", conf.GetSSHCertsPath(), prefix, certID)
 	publicKey, pvOErr := os.OpenFile(
 		publicKeyPath,
 		os.O_RDWR|os.O_CREATE|os.O_TRUNC,

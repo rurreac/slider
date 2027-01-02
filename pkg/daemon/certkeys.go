@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"crypto"
-	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -19,8 +18,8 @@ type certKeys struct {
 	SSHPrivate  string `json:"ssh_private"` // OpenSSH PEM
 }
 
-// deriveCertKeys turns a jar entry's base64 private key (PKCS#8 Ed25519) into the
-// SSH public and private key forms, the same transforms Slider's scrypt applies.
+// deriveCertKeys turns a jar entry's base64 PKCS#8 private key into the SSH
+// public and private key forms, the same transforms Slider's scrypt applies.
 func deriveCertKeys(b64, fingerprint string) (certKeys, error) {
 	raw, err := base64.RawStdEncoding.DecodeString(b64)
 	if err != nil {
@@ -30,15 +29,15 @@ func deriveCertKeys(b64, fingerprint string) (certKeys, error) {
 	if err != nil {
 		return certKeys{}, fmt.Errorf("parse private key: %w", err)
 	}
-	ed, ok := priv.(ed25519.PrivateKey)
+	signer, ok := priv.(crypto.Signer)
 	if !ok {
-		return certKeys{}, fmt.Errorf("unexpected key type %T (want ed25519)", priv)
+		return certKeys{}, fmt.Errorf("unsupported private key type %T", priv)
 	}
-	pvBlock, err := ssh.MarshalPrivateKey(crypto.PrivateKey(ed), "")
+	pvBlock, err := ssh.MarshalPrivateKey(crypto.PrivateKey(signer), "")
 	if err != nil {
 		return certKeys{}, fmt.Errorf("marshal ssh private key: %w", err)
 	}
-	pub, err := ssh.NewPublicKey(ed.Public())
+	pub, err := ssh.NewPublicKey(signer.Public())
 	if err != nil {
 		return certKeys{}, fmt.Errorf("derive ssh public key: %w", err)
 	}

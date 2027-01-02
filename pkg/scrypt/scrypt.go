@@ -2,7 +2,9 @@ package scrypt
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -16,9 +18,37 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// DefaultSliderSSHConfig returns the shared ssh.Config for Slider-to-Slider
+// connections. It prefers hybrid post-quantum ML-KEM-768 and keeps ECDSA P-384
+// ECDH as the only classical fallback (zero overhead when both peers support
+// ML-KEM; avoids deprecated <384-bit curves and legacy DH groups).
+func DefaultSliderSSHConfig() ssh.Config {
+	return ssh.Config{
+		KeyExchanges: []string{
+			ssh.KeyExchangeMLKEM768X25519,
+			ssh.KeyExchangeECDHP384,
+		},
+	}
+}
+
 type ServerKeyPair struct {
 	*CertificateAuthority `json:"CertificateAuthority"`
 	*KeyPair              `json:"KeyPair"`
+}
+
+// UnmarshalJSON prevents *CertificateAuthority's UnmarshalJSON from being
+// promoted onto ServerKeyPair and ensures both embedded structs unmarshal.
+func (s *ServerKeyPair) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		CertificateAuthority *CertificateAuthority `json:"CertificateAuthority"`
+		KeyPair              *KeyPair              `json:"KeyPair"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	s.CertificateAuthority = raw.CertificateAuthority
+	s.KeyPair = raw.KeyPair
+	return nil
 }
 type KeyPair struct {
 	PrivateKey    string `json:"PrivateKey"`
@@ -39,7 +69,6 @@ func NewServerKeyPair() (*ServerKeyPair, error) {
 		return nil, fmt.Errorf("failed to create CA: %v", cErr)
 	}
 
-	// MarshalPKCS8PrivateKey supports ed25519
 	pvBytes, xErr := x509.MarshalPKCS8PrivateKey(ca.CAPrivateKey)
 	if xErr != nil {
 		return nil, xErr
@@ -139,6 +168,43 @@ func GenerateFingerprint(publicKey ssh.PublicKey) (string, error) {
 	return base64.RawStdEncoding.EncodeToString(h.Sum(nil)), nil
 }
 
+// NewKeyPair generates a new ECDSA P-384 SSH key pair.
+func NewKeyPair() (*KeyPair, error) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+
+	pvBytes, xErr := x509.MarshalPKCS8PrivateKey(privateKey)
+	if xErr != nil {
+		return nil, xErr
+	}
+
+	pvBlock, mErr := ssh.MarshalPrivateKey(crypto.PrivateKey(privateKey), "")
+	if mErr != nil {
+		return nil, mErr
+	}
+
+	pbKey, pbErr := ssh.NewPublicKey(&privateKey.PublicKey)
+	if pbErr != nil {
+		return nil, pbErr
+	}
+
+	fingerprint, fErr := GenerateFingerprint(pbKey)
+	if fErr != nil {
+		return nil, fErr
+	}
+
+	return &KeyPair{
+		PrivateKey:    base64.RawStdEncoding.EncodeToString(pvBytes),
+		SSHPrivateKey: string(pem.EncodeToMemory(pvBlock)),
+		SSHPublicKey:  string(ssh.MarshalAuthorizedKey(pbKey)),
+		FingerPrint:   fingerprint,
+	}, nil
+}
+
+// NewEd25519KeyPair generates a legacy Ed25519 SSH key pair.
+// Deprecated: prefer NewKeyPair (ECDSA P-384) for new keys.
 func NewEd25519KeyPair() (*KeyPair, error) {
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

@@ -53,6 +53,7 @@ type Config struct {
 // RunServer starts a server with the given configuration
 func RunServer(cfg *Config) {
 	sshConf := &ssh.ServerConfig{
+		Config:        scrypt.DefaultSliderSSHConfig(),
 		NoClientAuth:  true,
 		ServerVersion: "SSH-slider-server",
 	}
@@ -240,7 +241,7 @@ func RunServer(cfg *Config) {
 	}
 
 	tlsOn := false
-	tlsConfig := &tls.Config{}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 	listenerProto := "tcp"
 	if cfg.ListenerCert != "" && cfg.ListenerKey != "" {
 		tlsOn = true

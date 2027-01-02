@@ -2,13 +2,14 @@ package scrypt
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -17,28 +18,72 @@ import (
 	"time"
 )
 
-// CertificateAuthority holds the CA certificate and private key
+// CertificateAuthority holds the CA certificate and private key.
 type CertificateAuthority struct {
-	Template     *x509.Certificate  `json:"Template"`
-	CAPrivateKey ed25519.PrivateKey `json:"CAPrivateKey"`
-	CAPublicKey  ed25519.PublicKey  `json:"CAPublicKey"`
-	CertPEM      []byte             `json:"CertPEM"`
-	KeyPEM       []byte             `json:"KeyPEM"`
+	Template     *x509.Certificate `json:"Template"`
+	CAPrivateKey crypto.Signer     `json:"-"`
+	CAPublicKey  crypto.PublicKey  `json:"-"`
+	CertPEM      []byte            `json:"CertPEM"`
+	KeyPEM       []byte            `json:"KeyPEM"`
 }
 
-// GeneratedCertificate holds a generated certificate and its details
+// UnmarshalJSON reconstructs CAPrivateKey, CAPublicKey, and Template from
+// CertPEM and KeyPEM so both legacy Ed25519 stores and newer ECDSA/PQC stores
+// deserialize cleanly without tying the JSON schema to a single key type.
+func (ca *CertificateAuthority) UnmarshalJSON(data []byte) error {
+	type rawCA struct {
+		Template *x509.Certificate `json:"Template"`
+		CertPEM  []byte            `json:"CertPEM"`
+		KeyPEM   []byte            `json:"KeyPEM"`
+	}
+	var raw rawCA
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	ca.CertPEM = raw.CertPEM
+	ca.KeyPEM = raw.KeyPEM
+	ca.Template = raw.Template
+
+	if len(raw.CertPEM) > 0 {
+		if block, _ := pem.Decode(raw.CertPEM); block != nil {
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return fmt.Errorf("failed to parse CA certificate PEM: %w", err)
+			}
+			ca.Template = cert
+		}
+	}
+	if len(raw.KeyPEM) > 0 {
+		block, _ := pem.Decode(raw.KeyPEM)
+		if block == nil {
+			return fmt.Errorf("failed to decode CA private key PEM")
+		}
+		priv, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("failed to parse CA private key: %w", err)
+		}
+		signer, ok := priv.(crypto.Signer)
+		if !ok {
+			return fmt.Errorf("CA private key %T does not implement crypto.Signer", priv)
+		}
+		ca.CAPrivateKey = signer
+		ca.CAPublicKey = signer.Public()
+	}
+	return nil
+}
+
+// GeneratedCertificate holds a generated certificate and its details.
 type GeneratedCertificate struct {
-	Cert       *x509.Certificate  `json:"Cert"`
-	PrivateKey ed25519.PrivateKey `json:"PrivateKey"`
-	CertPEM    []byte             `json:"CertPEM"`
-	KeyPEM     []byte             `json:"KeyPEM"`
-	TLSCert    tls.Certificate    `json:"TLSCert"`
+	Cert       *x509.Certificate `json:"Cert"`
+	PrivateKey crypto.Signer     `json:"-"`
+	CertPEM    []byte            `json:"CertPEM"`
+	KeyPEM     []byte            `json:"KeyPEM"`
+	TLSCert    tls.Certificate   `json:"TLSCert"`
 }
 
-// CreateCA creates a new certificate authority
+// CreateCA creates a new ECDSA P-384 certificate authority.
 func CreateCA() (*CertificateAuthority, error) {
-	// Generate Ed25519 key pair for the CA
-	publicKey, privateKey, gErr := ed25519.GenerateKey(rand.Reader)
+	privateKey, gErr := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if gErr != nil {
 		return nil, fmt.Errorf("failed to generate CA key pair: %v", gErr)
 	}
@@ -55,16 +100,21 @@ func CreateCA() (*CertificateAuthority, error) {
 			CommonName: "Root CA",
 		},
 		NotBefore:             time.Now(),
-		NotAfter:              time.Now().AddDate(99, 0, 0),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
 
 	// Self-sign the CA certificate
-	caCertDER, cErr := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, publicKey, privateKey)
+	caCertDER, cErr := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &privateKey.PublicKey, privateKey)
 	if cErr != nil {
 		return nil, fmt.Errorf("failed to create CA certificate: %v", cErr)
+	}
+
+	caCert, pcErr := x509.ParseCertificate(caCertDER)
+	if pcErr != nil {
+		return nil, fmt.Errorf("failed to parse CA certificate: %v", pcErr)
 	}
 
 	// Encode the CA certificate in PEM format
@@ -93,18 +143,17 @@ func CreateCA() (*CertificateAuthority, error) {
 	}
 
 	return &CertificateAuthority{
-		Template:     caTemplate,
+		Template:     caCert,
 		CAPrivateKey: privateKey,
-		CAPublicKey:  publicKey,
+		CAPublicKey:  &privateKey.PublicKey,
 		CertPEM:      caCertPEM.Bytes(),
 		KeyPEM:       caKeyPEM.Bytes(),
 	}, nil
 }
 
-// CreateCertificate creates a new certificate signed by the CA
+// CreateCertificate creates a new ECDSA P-384 certificate signed by the CA.
 func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCertificate, error) {
-	// Generate Ed25519 key pair for the new certificate
-	publicKey, privateKey, gErr := ed25519.GenerateKey(rand.Reader)
+	privateKey, gErr := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if gErr != nil {
 		return nil, fmt.Errorf("failed to generate key pair: %v", gErr)
 	}
@@ -120,7 +169,7 @@ func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCert
 	// to give a short-lived certificate only for performing the authentication
 	notAfter := notBefore.Add(time.Minute)
 	if isServer {
-		notAfter = notBefore.AddDate(10, 0, 0)
+		notAfter = notBefore.AddDate(2, 0, 0)
 	}
 
 	certTemplate := &x509.Certificate{
@@ -130,7 +179,7 @@ func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCert
 		},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  false,
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
@@ -145,7 +194,7 @@ func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCert
 	}
 
 	// Sign the certificate with the CA
-	certDER, ccErr := x509.CreateCertificate(rand.Reader, certTemplate, ca.Template, publicKey, ca.CAPrivateKey)
+	certDER, ccErr := x509.CreateCertificate(rand.Reader, certTemplate, ca.Template, &privateKey.PublicKey, ca.CAPrivateKey)
 	if ccErr != nil {
 		return nil, fmt.Errorf("failed to create certificate: %v", ccErr)
 	}
@@ -196,8 +245,8 @@ func (ca *CertificateAuthority) CreateCertificate(isServer bool) (*GeneratedCert
 	}, nil
 }
 
-// CreateTLSServerCertificate creates a browser-friendly ECDSA P-256 rather than Ed25519
-// TLS server certificate for the given server names, signed by the CA.
+// CreateTLSServerCertificate creates an ECDSA P-384 TLS server certificate for
+// the given server names, signed by the CA.
 // The first name is used as the Common Name; every name becomes a SAN.
 // The loopback (localhost / 127.0.0.1) is always included as a convenience SAN.
 // With no names it defaults to "localhost".
@@ -214,8 +263,8 @@ func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string
 	}
 	commonName := names[0]
 
-	// Generate an ECDSA P-256 key for browser support.
-	privateKey, gErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// Generate an ECDSA P-384 key for broad browser support and NIST alignment.
+	privateKey, gErr := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if gErr != nil {
 		return nil, fmt.Errorf("failed to generate key pair: %v", gErr)
 	}
@@ -226,7 +275,7 @@ func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string
 	}
 
 	notBefore := time.Now()
-	notAfter := notBefore.AddDate(10, 0, 0)
+	notAfter := notBefore.AddDate(2, 0, 0)
 
 	// Build SANs from the names, always including the loopback so a cert works
 	// locally too. Each name is classified as an IP or DNS SAN, and duplicates
@@ -261,7 +310,7 @@ func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string
 		},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
@@ -269,8 +318,7 @@ func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string
 		DNSNames:              dnsNames,
 	}
 
-	// Sign the leaf with the CA. The CA key stays Ed25519; only the leaf key
-	// type matters for the browsers that reject Ed25519 end-entity certs.
+	// Sign the leaf with the CA.
 	certDER, ccErr := x509.CreateCertificate(rand.Reader, certTemplate, ca.Template, &privateKey.PublicKey, ca.CAPrivateKey)
 	if ccErr != nil {
 		return nil, fmt.Errorf("failed to create certificate: %v", ccErr)
@@ -300,13 +348,12 @@ func (ca *CertificateAuthority) CreateTLSServerCertificate(serverNames ...string
 		return nil, fmt.Errorf("failed to create TLS certificate: %v", tErr)
 	}
 
-	// PrivateKey is left unset: it is typed for Ed25519 and unused for TLS
-	// serving, which only needs TLSCert.
 	return &GeneratedCertificate{
-		Cert:    cert,
-		CertPEM: certPEM.Bytes(),
-		KeyPEM:  keyPEM.Bytes(),
-		TLSCert: tlsCert,
+		Cert:       cert,
+		PrivateKey: privateKey,
+		CertPEM:    certPEM.Bytes(),
+		KeyPEM:     keyPEM.Bytes(),
+		TLSCert:    tlsCert,
 	}, nil
 }
 

@@ -161,7 +161,10 @@ func Dial(cfg DialConfig) (*Client, error) {
 			}
 			dialer.TLSClientConfig = tlsConfig
 		} else {
-			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // lab default; opt into CA via CAPath
+			dialer.TLSClientConfig = &tls.Config{
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true, //nolint:gosec // lab default; opt into CA via CAPath
+			}
 		}
 	}
 
@@ -172,6 +175,7 @@ func Dial(cfg DialConfig) (*Client, error) {
 
 	netConn := sconn.WsConnToNetConn(wsConn)
 	clientConf := &ssh.ClientConfig{
+		Config:          scrypt.DefaultSliderSSHConfig(),
 		User:            "operator",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // hub is verified by TLS/mTLS, not SSH host key

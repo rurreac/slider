@@ -1345,7 +1345,10 @@ func (c *Controller) localHubHTTPClient(hubURL, listenerCA string) (*http.Client
 		return nil, err
 	}
 
-	tlsConfig := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // loopback local hub verification
+	tlsConfig := &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, //nolint:gosec // loopback local hub verification
+	}
 	if listenerCA != "" {
 		opCert, opKey, oErr := ensureOperatorClientCert()
 		if oErr != nil {
@@ -1362,6 +1365,7 @@ func (c *Controller) localHubHTTPClient(hubURL, listenerCA string) (*http.Client
 		pool := x509.NewCertPool()
 		pool.AppendCertsFromPEM(caPem)
 		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      pool,
 			ServerName:   u.Hostname(),

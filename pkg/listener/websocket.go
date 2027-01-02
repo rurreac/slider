@@ -19,7 +19,7 @@ var DefaultWebSocketDialer = &websocket.Dialer{
 	ReadBufferSize:    0,
 	WriteBufferSize:   0,
 	EnableCompression: true,
-	TLSClientConfig:   &tls.Config{},
+	TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS13},
 }
 
 var DefaultWebSocketUpgrader = &websocket.Upgrader{
