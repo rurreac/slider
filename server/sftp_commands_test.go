@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slider/pkg/conf"
-	"slider/pkg/escseq"
-	"slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/escseq"
+	"github.com/rurreac/slider/pkg/interpreter"
 	"strings"
 	"testing"
 

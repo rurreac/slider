@@ -2,10 +2,10 @@ package client
 
 import (
 	"net/http"
-	"slider/pkg/conf"
-	"slider/pkg/listener"
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/listener"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 // buildRouter creates the HTTP router with all configured endpoints

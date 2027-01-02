@@ -12,13 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/interpreter"
-	"slider/pkg/listener"
-	"slider/pkg/sconn"
-	"slider/pkg/session"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/listener"
+	"github.com/rurreac/slider/pkg/sconn"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
 )

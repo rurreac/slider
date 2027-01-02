@@ -8,7 +8,7 @@ import (
 	"sort"
 	"text/tabwriter"
 
-	"slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/scrypt"
 
 	"github.com/spf13/pflag"
 )

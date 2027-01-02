@@ -1,7 +1,7 @@
 package main
 
 import (
-	"slider/server"
+	"github.com/rurreac/slider/server"
 )
 
 func main() {

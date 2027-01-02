@@ -2,11 +2,11 @@ package client
 
 import (
 	"net/http"
-	"slider/pkg/conf"
-	"slider/pkg/listener"
-	"slider/pkg/sconn"
-	"slider/pkg/sio"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/listener"
+	"github.com/rurreac/slider/pkg/sconn"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"golang.org/x/crypto/ssh"
 )

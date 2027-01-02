@@ -3,7 +3,7 @@ package session
 import (
 	"io"
 	"os"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"

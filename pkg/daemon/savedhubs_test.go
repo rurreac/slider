@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 )
 
 func useTempSettings(t *testing.T) {

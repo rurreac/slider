@@ -3,8 +3,8 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"slider/pkg/spath"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/types"
 	"strings"
 )
 

@@ -4,8 +4,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"slider/pkg/scrypt"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 func (si *Config) StartTLSEndpoint(port int) error {

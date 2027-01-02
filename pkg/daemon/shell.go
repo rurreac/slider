@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 
-	"slider/pkg/instance/shell"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/instance/shell"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // shellSession is one interactive shell bridged to the browser: its output is

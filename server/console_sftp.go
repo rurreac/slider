@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strings"
 
-	"slider/pkg/completion"
-	"slider/pkg/conf"
-	"slider/pkg/escseq"
-	"slider/pkg/interpreter"
-	"slider/pkg/session"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/completion"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/escseq"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/spath"
 
 	"github.com/pkg/sftp"
 )

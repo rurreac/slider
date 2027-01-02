@@ -4,7 +4,7 @@ import (
 	"os"
 	"time"
 
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 
 	"github.com/spf13/cobra"
 )

@@ -3,9 +3,9 @@ package server
 import (
 	"errors"
 	"fmt"
-	"slider/pkg/conf"
-	"slider/pkg/listener"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/listener"
+	"github.com/rurreac/slider/pkg/types"
 	"time"
 
 	"github.com/spf13/pflag"

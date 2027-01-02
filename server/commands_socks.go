@@ -3,8 +3,8 @@ package server
 import (
 	"errors"
 	"fmt"
-	"slider/pkg/conf"
-	"slider/pkg/instance/socks"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance/socks"
 	"text/tabwriter"
 	"time"
 

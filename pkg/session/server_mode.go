@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"github.com/gorilla/websocket"
 	"github.com/pkg/sftp"

@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"slider/client"
+	"github.com/rurreac/slider/client"
 )
 
 func init() {

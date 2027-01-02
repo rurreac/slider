@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"slider/pkg/conf"
-	"slider/pkg/scrypt"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/slog"
 	"strings"
 	"sync/atomic"
 )

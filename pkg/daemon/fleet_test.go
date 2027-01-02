@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"slider/pkg/conf"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 func sampleFleetSessions() []SessionRow {

@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slider/pkg/sio"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 	"strconv"
 	"sync"
 	"time"
 
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 
 	"golang.org/x/crypto/ssh"
 )

@@ -3,9 +3,9 @@ package server
 import (
 	"testing"
 
-	"slider/pkg/interpreter"
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 // General Server Tests

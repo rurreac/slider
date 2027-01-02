@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // APIOptions configures optional UI-specific values exposed over the local API.

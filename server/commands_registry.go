@@ -6,7 +6,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/types"
 
 	"github.com/spf13/pflag"
 )

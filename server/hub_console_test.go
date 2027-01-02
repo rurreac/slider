@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"slider/pkg/interpreter"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // rwBuf is a minimal io.ReadWriter: reads drain a fixed reader (stdin), writes

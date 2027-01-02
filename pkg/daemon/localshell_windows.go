@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/interpreter"
 
 	"github.com/rurreac/conpty"
 )

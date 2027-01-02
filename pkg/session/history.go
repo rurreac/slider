@@ -2,7 +2,7 @@ package session
 
 import (
 	"fmt"
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 	"strings"
 	"sync"
 )

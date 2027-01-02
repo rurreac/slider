@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/scrypt"
 
 	"golang.org/x/crypto/ssh"
 )

@@ -5,9 +5,9 @@ import (
 	"net"
 	"strconv"
 
-	"slider/pkg/conf"
-	"slider/pkg/sio"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
 )

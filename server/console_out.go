@@ -4,7 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"slider/pkg/escseq"
+	"github.com/rurreac/slider/pkg/escseq"
 	"strings"
 )
 

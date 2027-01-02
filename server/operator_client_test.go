@@ -7,9 +7,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"slider/pkg/scrypt"
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 // newOperatorServer builds a minimal server to act as the operator console side.

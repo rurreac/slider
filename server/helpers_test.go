@@ -3,8 +3,8 @@ package server
 import (
 	"fmt"
 
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 // Test Infrastructure

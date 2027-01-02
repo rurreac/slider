@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 func sess(id int64, host, user string) types.OperatorSessionInfo {

@@ -7,9 +7,9 @@ import (
 	"sort"
 	"text/tabwriter"
 
-	"slider/pkg/conf"
-	"slider/pkg/interpreter"
-	"slider/pkg/session"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/session"
 
 	"github.com/spf13/pflag"
 )

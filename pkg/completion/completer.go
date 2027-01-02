@@ -2,7 +2,7 @@ package completion
 
 import (
 	"os"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/spath"
 )
 
 // PathCompleter provides path completion functionality

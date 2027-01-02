@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 	"strings"
 
 	"github.com/gorilla/websocket"

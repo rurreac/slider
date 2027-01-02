@@ -2,9 +2,9 @@ package shell_test
 
 import (
 	"net"
-	"slider/pkg/instance"
-	"slider/pkg/instance/shell"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/instance/shell"
+	"github.com/rurreac/slider/pkg/slog"
 	"testing"
 )
 

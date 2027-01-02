@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"slider/pkg/daemon"
+	"github.com/rurreac/slider/pkg/daemon"
 )
 
 func main() {

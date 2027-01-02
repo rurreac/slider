@@ -2,10 +2,10 @@ package session
 
 import (
 	"net"
-	"slider/pkg/instance"
-	"slider/pkg/interpreter"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 	"sync"
 
 	"github.com/gorilla/websocket"

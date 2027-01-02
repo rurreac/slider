@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 )
 
 // LocalHubConfig is the full set of options for the local `slider hub` process.

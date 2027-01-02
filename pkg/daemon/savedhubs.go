@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 )
 
 // hubAttempt records the outcome of the latest attach to a saved hub so the

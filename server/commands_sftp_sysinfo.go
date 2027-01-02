@@ -2,7 +2,7 @@ package server
 
 import (
 	"fmt"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/spath"
 	"text/tabwriter"
 )
 

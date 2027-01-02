@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/spath"
 	"text/tabwriter"
 
 	"github.com/pkg/sftp"

@@ -1,7 +1,7 @@
 package completion
 
 import (
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/spath"
 	"strings"
 
 	"github.com/pkg/sftp"

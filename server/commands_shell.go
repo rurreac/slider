@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/session"
-	"slider/pkg/sio"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/types"
 
 	"github.com/spf13/pflag"
 	"golang.org/x/term"

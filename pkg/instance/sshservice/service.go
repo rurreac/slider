@@ -2,9 +2,9 @@ package sshservice
 
 import (
 	"net"
-	"slider/pkg/instance/portforward"
-	"slider/pkg/scrypt"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/instance/portforward"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"golang.org/x/crypto/ssh"
 )

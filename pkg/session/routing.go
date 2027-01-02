@@ -6,12 +6,12 @@ import (
 	"net"
 	"strconv"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance/socks"
-	"slider/pkg/sconn"
-	"slider/pkg/sio"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance/socks"
+	"github.com/rurreac/slider/pkg/sconn"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
 )

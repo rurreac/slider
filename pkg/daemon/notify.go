@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // Tray styles. "menu" is the native status-item menu; "notch" replaces the

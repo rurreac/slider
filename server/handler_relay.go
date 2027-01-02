@@ -2,9 +2,9 @@ package server
 
 import (
 	"net"
-	"slider/pkg/sconn"
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/sconn"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"golang.org/x/crypto/ssh"
 )

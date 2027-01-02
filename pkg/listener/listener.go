@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 )
 
 // 2MB is a lot for an HTML template, but just in case want to embed images

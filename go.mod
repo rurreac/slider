@@ -1,4 +1,4 @@
-module slider
+module github.com/rurreac/slider
 
 go 1.26.0
 

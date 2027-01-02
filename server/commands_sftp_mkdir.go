@@ -3,7 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/spath"
 
 	"github.com/spf13/pflag"
 )

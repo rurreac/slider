@@ -1,12 +1,12 @@
 package session
 
 import (
-	"slider/pkg/conf"
-	"slider/pkg/instance"
-	"slider/pkg/interpreter"
-	"slider/pkg/scrypt"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 	"sync/atomic"
 
 	"github.com/gorilla/websocket"

@@ -1,6 +1,6 @@
 package slog
 
-import "slider/pkg/escseq"
+import "github.com/rurreac/slider/pkg/escseq"
 
 func colorDebug(colorOn bool) string {
 	if colorOn {

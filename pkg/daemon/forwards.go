@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance"
-	"slider/pkg/instance/socks"
-	"slider/pkg/sio"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/instance/socks"
+	"github.com/rurreac/slider/pkg/sio"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 
 	"github.com/armon/go-socks5"
 	"golang.org/x/crypto/ssh"

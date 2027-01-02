@@ -12,13 +12,13 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance/socks"
-	"slider/pkg/interpreter"
-	"slider/pkg/sconn"
-	"slider/pkg/scrypt"
-	"slider/pkg/session"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance/socks"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/sconn"
+	"github.com/rurreac/slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/slog"
 )
 
 // sessionTrack keeps track of sessions and clients

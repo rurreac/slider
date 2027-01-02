@@ -18,11 +18,11 @@ import (
 	"sync"
 	"time"
 
-	"slider/pkg/operator"
-	"slider/pkg/supervisor"
+	"github.com/rurreac/slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/supervisor"
 
-	"slider/pkg/conf"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // hubEntry is one attached hub plus GUI-side bookkeeping.

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance/shell"
-	"slider/pkg/interpreter"
-	"slider/pkg/slog"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance/shell"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/types"
 
 	"golang.org/x/crypto/ssh"
 )

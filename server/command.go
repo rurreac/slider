@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"slider/pkg/session"
+	"github.com/rurreac/slider/pkg/session"
 )
 
 var (

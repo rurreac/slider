@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/scrypt"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/scrypt"
 )
 
 // certNameSanitizer keeps generated file names filesystem-friendly (mirrors the

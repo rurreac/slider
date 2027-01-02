@@ -3,9 +3,9 @@ package server
 import (
 	"fmt"
 
-	"slider/pkg/interpreter"
-	"slider/pkg/session"
-	"slider/pkg/types"
+	"github.com/rurreac/slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/session"
+	"github.com/rurreac/slider/pkg/types"
 )
 
 // remoteRef points at a session on a specific hub.

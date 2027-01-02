@@ -3,7 +3,7 @@ package socks
 import (
 	"fmt"
 	"net"
-	"slider/pkg/slog"
+	"github.com/rurreac/slider/pkg/slog"
 
 	"github.com/armon/go-socks5"
 )

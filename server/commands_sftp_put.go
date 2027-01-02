@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slider/pkg/conf"
-	"slider/pkg/escseq"
-	"slider/pkg/spath"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/escseq"
+	"github.com/rurreac/slider/pkg/spath"
 
 	"github.com/spf13/pflag"
 )

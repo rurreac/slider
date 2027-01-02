@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"time"
 
-	"slider/pkg/interpreter"
+	"github.com/rurreac/slider/pkg/interpreter"
 
 	"github.com/creack/pty"
 )

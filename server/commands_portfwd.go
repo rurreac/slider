@@ -9,8 +9,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"slider/pkg/conf"
-	"slider/pkg/instance"
+	"github.com/rurreac/slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/instance"
 
 	"github.com/spf13/pflag"
 )

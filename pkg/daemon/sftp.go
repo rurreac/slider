@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"slider/pkg/operator"
+	"github.com/rurreac/slider/pkg/operator"
 
-	"slider/pkg/conf"
+	"github.com/rurreac/slider/pkg/conf"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
